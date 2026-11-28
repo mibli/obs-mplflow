@@ -1,0 +1,380 @@
+#include "adapters/obs/obs_player.hpp"
+
+#include <obs.h>
+
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+
+namespace playlist::obs {
+using namespace playback;
+using namespace std::chrono_literals;
+
+namespace {
+using DataRef = std::unique_ptr<obs_data_t, decltype(&obs_data_release)>;
+using SourceRef = std::unique_ptr<obs_source_t, decltype(&obs_source_release)>;
+
+bool same_status(const PlayerStatus& a, const PlayerStatus& b) {
+    return a.state == b.state && a.position == b.position && a.duration == b.duration &&
+           a.seekable == b.seekable;
+}
+
+// One private source and one callback context per attempt. Neither decoder
+// callback acquires the player mutex, calls libobs or invokes the event sink.
+struct Attempt {
+    Attempt(PlaybackToken token, SourceRef source, ObsPlayer::Clock::time_point opened)
+        : token(token), source(std::move(source)), opened(opened),
+          signals(obs_source_get_signal_handler(this->source.get())) {
+        signal_handler_connect(signals, "media_ended", on_ended, this);
+        obs_source_add_audio_capture_callback(this->source.get(), on_audio, this);
+    }
+
+    ~Attempt() {
+        // OBS 32.2.2 synchronizes both removals with callback dispatch. Keep
+        // the source reference and this context alive until both have returned.
+        signal_handler_disconnect(signals, "media_ended", on_ended, this);
+        obs_source_remove_audio_capture_callback(source.get(), on_audio, this);
+        obs_source_media_stop(source.get());
+        // Source destruction may be deferred by libobs; never wait for the
+        // destroy queue here (the parent could itself be destroyed on it).
+    }
+
+    Attempt(const Attempt&) = delete;
+    Attempt& operator=(const Attempt&) = delete;
+
+    static void on_ended(void* data, calldata_t*) noexcept {
+        static_cast<Attempt*>(data)->ended.store(true, std::memory_order_release);
+    }
+
+    static void on_audio(void* data, obs_source_t*, const audio_data* audio, bool) noexcept {
+        if (audio && audio->frames)
+            static_cast<Attempt*>(data)->audio_seen.store(true, std::memory_order_release);
+    }
+
+    const PlaybackToken token;
+    const SourceRef source;
+    const ObsPlayer::Clock::time_point opened;
+    signal_handler_t* const signals;
+    std::atomic<bool> ended{false};
+    std::atomic<bool> audio_seen{false};
+    bool ready = false;
+    std::optional<bool> pause_requested;
+};
+
+struct Pending {
+    std::optional<LoadRequest> load;
+    std::optional<bool> pause;
+    std::optional<Milliseconds> seek;
+};
+} // namespace
+
+struct ObsPlayer::Impl {
+    explicit Impl(Milliseconds opening_timeout, Now now)
+        : opening_timeout_(opening_timeout), now_(std::move(now)) {
+        if (opening_timeout_ <= 0ms || !now_)
+            throw std::invalid_argument("OBS player requires a positive timeout and a clock");
+        if (!obs_initialized() || !obs_get_video() || !obs_get_audio())
+            throw std::logic_error("OBS player requires initialized audio and video");
+    }
+
+    ~Impl() {
+        // Do not hold the player mutex: the in-flight tick may be publishing.
+        obs_remove_tick_callback(on_tick, this);
+        set_event_sink({});
+        attempt_.reset();
+    }
+
+    void start() {
+        obs_add_tick_callback(on_tick, this);
+    }
+
+    void set_event_sink(EventSink sink) {
+        std::lock_guard lock(mutex_);
+        sink_ = std::move(sink);
+    }
+
+    void load(LoadRequest request) {
+        std::lock_guard lock(mutex_);
+        token_ = request.token;
+        pending_ = {};
+        pending_.load = std::move(request);
+        status_ = {PlayerState::loading, {}, {}, false};
+        publish_locked(*token_);
+    }
+
+    void pause(bool paused) {
+        std::lock_guard lock(mutex_);
+        if (token_)
+            pending_.pause = paused;
+    }
+
+    void stop() {
+        std::lock_guard lock(mutex_);
+        const auto token = std::exchange(token_, std::nullopt);
+        pending_ = {};
+        status_ = {PlayerState::stopped, {}, {}, false};
+        if (token)
+            publish_locked(*token);
+    }
+
+    void seek(Milliseconds position) {
+        std::lock_guard lock(mutex_);
+        if (token_ && status_.seekable && status_.duration &&
+            (status_.state == PlayerState::playing || status_.state == PlayerState::paused)) {
+            pending_.seek = std::clamp(position, 0ms, *status_.duration);
+        }
+    }
+
+    PlayerStatus status() const {
+        std::lock_guard lock(mutex_);
+        return status_;
+    }
+
+  private:
+    static void on_tick(void* data, float) noexcept {
+        try {
+            static_cast<Impl*>(data)->tick();
+        } catch (const std::exception& e) {
+            blog(LOG_ERROR, "Playlist OBS player tick: %s", e.what());
+        } catch (...) {
+            blog(LOG_ERROR, "Playlist OBS player tick: unexpected exception");
+        }
+    }
+
+    void publish_locked(PlaybackToken token) {
+        // The Player contract requires an enqueue-only, non-reentrant sink.
+        // Holding this mutex makes sink detachment a quiescence boundary.
+        if (sink_)
+            sink_({token, StateChanged{status_}});
+    }
+
+    bool current(PlaybackToken token) const {
+        std::lock_guard lock(mutex_);
+        return token_ == token;
+    }
+
+    void publish(PlaybackToken token, PlayerStatus status) {
+        std::lock_guard lock(mutex_);
+        if (token_ != token || same_status(status_, status))
+            return;
+        status_ = std::move(status);
+        publish_locked(token);
+    }
+
+    void fail(PlaybackToken token, std::string message) {
+        // Retire the OBS callback context before notifying the controller.
+        attempt_.reset();
+        std::lock_guard lock(mutex_);
+        if (token_ != token)
+            return;
+        token_.reset();
+        pending_ = {};
+        status_ = {PlayerState::failed, {}, {}, false};
+        if (sink_)
+            sink_({token, PlaybackFailed{std::move(message)}});
+    }
+
+    std::optional<std::string> open(const LoadRequest& request) {
+        const auto* local = std::get_if<LocalFile>(&request.location);
+        if (!local)
+            return "OBS backend spike does not support remote reconnect/EOF semantics yet";
+        if (!local->path.is_absolute())
+            return "OBS media source requires an absolute local path";
+        if (request.options.speed_percent < 1 || request.options.speed_percent > 200)
+            return "OBS Media Source supports speed from 1 to 200 percent";
+
+        std::u8string path;
+        try {
+            path = local->path.u8string();
+        } catch (const std::exception& e) {
+            return std::string{"Cannot encode media path as UTF-8: "} + e.what();
+        }
+        if (path.find(u8'\0') != std::u8string::npos)
+            return "OBS media path contains an embedded NUL";
+
+        if (!(obs_get_source_output_flags("ffmpeg_source") & OBS_SOURCE_CONTROLLABLE_MEDIA))
+            return "OBS ffmpeg_source is unavailable (load the obs-ffmpeg module)";
+
+        // Create with no resource, then subscribe before supplying the real
+        // locator. Creating directly with a file can start decoding before
+        // media_ended can be connected. Update is deferred to the source tick.
+        DataRef settings{obs_data_create(), obs_data_release};
+        if (!settings)
+            return "Cannot allocate OBS media source settings";
+        obs_data_set_bool(settings.get(), "is_local_file", true);
+        obs_data_set_string(settings.get(), "local_file", "");
+        obs_data_set_string(settings.get(), "ffmpeg_options", "protocol_whitelist=file");
+        obs_data_set_bool(settings.get(), "looping", false);
+        obs_data_set_bool(settings.get(), "restart_on_activate", false);
+        obs_data_set_bool(settings.get(), "clear_on_media_end", true);
+        obs_data_set_bool(settings.get(), "hw_decode", request.options.hardware_decoding);
+        obs_data_set_bool(settings.get(), "close_when_inactive",
+                          request.options.close_when_inactive);
+        obs_data_set_int(settings.get(), "speed_percent", request.options.speed_percent);
+
+        SourceRef source{
+            obs_source_create_private("ffmpeg_source", "Playlist decoder", settings.get()),
+            obs_source_release};
+        if (!source || obs_obj_invalid(source.get()))
+            return "Cannot create private OBS media source";
+        if (!obs_source_get_signal_handler(source.get()))
+            return "OBS media source has no signal handler";
+
+        attempt_ = std::make_unique<Attempt>(request.token, std::move(source), now_());
+        // A separate data object avoids mutating the settings retained by OBS
+        // before obs_source_update has applied them.
+        DataRef input{obs_data_create(), obs_data_release};
+        if (!input)
+            return "Cannot allocate OBS media input settings";
+        obs_data_set_string(input.get(), "local_file", reinterpret_cast<const char*>(path.c_str()));
+        obs_source_update(attempt_->source.get(), input.get());
+        return {};
+    }
+
+    void tick() {
+        // The OBS video thread alone owns the attempt. The controller thread
+        // can replace or retire a request while a tick is opening/sampling.
+        // No libobs call runs under the publication/command mutex.
+        Pending commands;
+        std::optional<PlaybackToken> token;
+        {
+            std::lock_guard lock(mutex_);
+            token = token_;
+            commands = std::exchange(pending_, {});
+        }
+        if (!token) {
+            attempt_.reset();
+            return;
+        }
+        if (commands.load) {
+            attempt_.reset();
+            if (!current(*token))
+                return;
+            if (auto error = open(*commands.load)) {
+                fail(*token, std::move(*error));
+                return;
+            }
+        }
+        if (!attempt_ || attempt_->token != *token || !current(*token)) {
+            attempt_.reset();
+            return;
+        }
+        if (commands.pause)
+            attempt_->pause_requested = commands.pause;
+        sample(commands.seek);
+    }
+
+    void sample(std::optional<Milliseconds> seek_requested) {
+        auto& attempt = *attempt_;
+        const auto token = attempt.token;
+        auto* source = attempt.source.get();
+        const auto state = obs_source_media_get_state(source);
+        // The Media Source reports ENDED for both natural EOF and decoder
+        // errors. Never turn this ambiguous terminal event into a completion.
+        if (attempt.ended.load(std::memory_order_acquire) || state == OBS_MEDIA_STATE_ENDED) {
+            fail(token, "OBS media ended without a distinguishable EOF/error reason");
+            return;
+        }
+        if (state == OBS_MEDIA_STATE_ERROR || state == OBS_MEDIA_STATE_STOPPED) {
+            fail(token, "OBS media source stopped or failed unexpectedly");
+            return;
+        }
+
+        // media_started/PLAYING can precede asynchronous decoder open. Wait
+        // for actual audio output or an async video dimension on this source.
+        // Do not consume obs_source_get_frame: that removes the render frame.
+        const bool active = state == OBS_MEDIA_STATE_PLAYING || state == OBS_MEDIA_STATE_PAUSED;
+        if (!attempt.ready && active &&
+            (attempt.audio_seen.load(std::memory_order_acquire) || obs_source_get_width(source))) {
+            attempt.ready = true;
+        }
+        if (!attempt.ready) {
+            if (now_() - attempt.opened >= opening_timeout_)
+                fail(token, "OBS media source timed out waiting for decoded output");
+            return;
+        }
+        if (!active) {
+            publish(token, {PlayerState::loading, {}, {}, false});
+            return;
+        }
+
+        const auto duration = obs_source_media_get_duration(source);
+        const auto position = obs_source_media_get_time(source);
+        PlayerStatus next{state == OBS_MEDIA_STATE_PAUSED ? PlayerState::paused
+                                                          : PlayerState::playing,
+                          {},
+                          {},
+                          false};
+        if (duration > 0) {
+            next.duration = Milliseconds{duration};
+            // OBS has no seekability query. Local finite media supports seek
+            // requests; success is not guaranteed by the public API.
+            next.seekable = true;
+        }
+        if (position >= 0)
+            next.position = Milliseconds{position};
+
+        if (current(token)) {
+            // These calls enqueue actions, not acknowledgements. In particular,
+            // do not publish the requested seek position or requested pause state.
+            if (attempt.pause_requested) {
+                obs_source_media_play_pause(source, *attempt.pause_requested);
+                attempt.pause_requested.reset();
+            }
+            if (seek_requested && next.seekable)
+                obs_source_media_set_time(source,
+                                          std::clamp(*seek_requested, 0ms, *next.duration).count());
+        }
+        publish(token, std::move(next));
+    }
+
+    const Milliseconds opening_timeout_;
+    const Now now_;
+    // All fields below except attempt_ are accessed under mutex_. The tick
+    // is quiesced before destructor access to attempt_.
+    mutable std::mutex mutex_;
+    EventSink sink_;
+    std::optional<PlaybackToken> token_;
+    Pending pending_;
+    PlayerStatus status_;
+    std::unique_ptr<Attempt> attempt_;
+};
+
+ObsPlayer::ObsPlayer(Milliseconds opening_timeout, Now now)
+    : impl_(std::make_unique<Impl>(opening_timeout, std::move(now))) {
+    impl_->start();
+}
+
+ObsPlayer::~ObsPlayer() = default;
+
+void ObsPlayer::set_event_sink(EventSink sink) {
+    impl_->set_event_sink(std::move(sink));
+}
+
+void ObsPlayer::load(LoadRequest request) {
+    impl_->load(std::move(request));
+}
+
+void ObsPlayer::pause() {
+    impl_->pause(true);
+}
+
+void ObsPlayer::resume() {
+    impl_->pause(false);
+}
+
+void ObsPlayer::stop() {
+    impl_->stop();
+}
+
+void ObsPlayer::seek(Milliseconds position) {
+    impl_->seek(position);
+}
+
+PlayerStatus ObsPlayer::status() const {
+    return impl_->status();
+}
+
+} // namespace playlist::obs

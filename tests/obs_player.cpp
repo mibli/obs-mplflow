@@ -1,0 +1,384 @@
+#include "adapters/obs/obs_player.hpp"
+#include "application/playback/playback_controller.hpp"
+#include "support/obs/fake_obs.hpp"
+
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+using namespace playlist;
+using namespace playlist::playback;
+using namespace std::chrono_literals;
+using obs::ObsPlayer;
+
+namespace {
+void check(bool condition, const char* message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+struct Fixture {
+    ObsPlayer::Clock::time_point now{};
+    std::vector<PlayerEvent> events;
+    ObsPlayer player{5s, [this] { return now; }};
+
+    Fixture() {
+        player.set_event_sink([this](PlayerEvent event) { events.push_back(std::move(event)); });
+    }
+
+    void load(PlaybackToken token, PlayerOptions options = {}) {
+        player.load({token, LocalFile{"/music/track.flac"}, options});
+        fake_obs::tick();
+    }
+
+    void ready(std::size_t index, Milliseconds duration = 8s, Milliseconds position = 1s) {
+        auto& source = fake_obs::source(index);
+        source.state = OBS_MEDIA_STATE_PLAYING;
+        source.duration = duration.count();
+        source.position = position.count();
+        fake_obs::audio(index);
+        fake_obs::tick();
+    }
+
+    void failed(PlaybackToken token) const {
+        check(player.status().state == PlayerState::failed, "Backend status records failure");
+        check(events.back().token == token &&
+                  std::holds_alternative<PlaybackFailed>(events.back().data),
+              "Terminal diagnostic carries exact attempt token");
+    }
+};
+
+void load_and_transport() {
+    // Contract: resource setup is deferred to the video tick. Readiness is
+    // observed output, not the Media Source's optimistic PLAYING state.
+    Fixture f;
+    f.player.load({11, LocalFile{"/music/track.flac"}, {true, true, 150}});
+    check(f.player.status().state == PlayerState::loading && fake_obs::source_count() == 0,
+          "Load is queued and loading is published without OBS access");
+    f.player.pause();
+    fake_obs::tick();
+    auto& source = fake_obs::source(0);
+    check(std::get<std::string>(source.initial.at("local_file")).empty() &&
+              source.subscribed_before_update,
+          "Subscribe to private source before supplying a resource");
+    check(std::get<std::string>(source.settings.at("local_file")) == "/music/track.flac" &&
+              std::get<std::string>(source.settings.at("ffmpeg_options")) ==
+                  "protocol_whitelist=file" &&
+              std::get<bool>(source.settings.at("hw_decode")) &&
+              std::get<bool>(source.settings.at("close_when_inactive")) &&
+              std::get<long long>(source.settings.at("speed_percent")) == 150 &&
+              !std::get<bool>(source.settings.at("looping")) &&
+              !std::get<bool>(source.settings.at("restart_on_activate")),
+          "Snapshot decoder options and disable child-level looping/restart");
+    check(fake_obs::live_settings() == 0, "Release both settings references after use");
+    source.state = OBS_MEDIA_STATE_PLAYING;
+    source.duration = 8000;
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::loading && source.pause_requests.empty(),
+          "PLAYING alone is not evidence of decoder readiness");
+    fake_obs::audio(0, 0);
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::loading, "Empty audio callback is not readiness");
+    f.ready(0);
+    check(f.player.status().state == PlayerState::playing && f.player.status().duration == 8s &&
+              f.player.status().position == 1s && source.pause_requests == std::vector<bool>{true},
+          "Read actual media timeline and carry pause intent across opening");
+    source.state = OBS_MEDIA_STATE_PAUSED;
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::paused, "Pause state observed, not predicted");
+    f.player.seek(20s);
+    fake_obs::tick();
+    check(source.seeks == std::vector<int64_t>{8000} && f.player.status().position == 1s,
+          "Seek is clamped but requested position is not published as actual");
+    source.position = 7500;
+    fake_obs::tick();
+    check(f.player.status().position == 7500ms && f.events.back().token == 11,
+          "Publish observed seek result under the same token");
+    f.player.resume();
+    fake_obs::tick();
+    check(source.pause_requests == std::vector<bool>({true, false}) &&
+              f.player.status().state == PlayerState::paused,
+          "Resume is queued; remain paused until observed playback");
+    source.state = OBS_MEDIA_STATE_PLAYING;
+    source.position = 8000;
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::playing,
+          "Reaching duration does not manufacture EOF");
+    const auto count = f.events.size();
+    fake_obs::tick();
+    check(f.events.size() == count, "Identical snapshots are not republished every video tick");
+}
+
+void retirement_and_replacement() {
+    // Contract: stop and replacement retire callbacks and own references once.
+    // A replay of the same locator is an independent decoder attempt.
+    Fixture f;
+    f.load(1);
+    f.ready(0);
+    f.player.seek(3s);
+    f.player.load({2, LocalFile{"/music/track.flac"}, {}});
+    fake_obs::ended(0);
+    fake_obs::tick();
+    const auto& old = fake_obs::source(0);
+    check(old.releases == 1 && old.stop_requests == 1 && old.disconnected_before_release &&
+              old.seeks.empty() && fake_obs::source_count() == 2,
+          "Retire old source, discard its queued seek, and create new source for replay");
+    fake_obs::ended(0);
+    fake_obs::audio(0);
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::loading,
+          "Late callbacks from released child cannot affect replacement");
+    f.ready(1);
+    fake_obs::ended(1);
+    f.player.stop();
+    check(f.events.back().token == 2 &&
+              std::get<StateChanged>(f.events.back().data).status.state == PlayerState::stopped,
+          "Manual stop retires token before queued terminal observation");
+    const auto count = f.events.size();
+    fake_obs::tick();
+    fake_obs::ended(1);
+    fake_obs::tick();
+    check(f.events.size() == count && fake_obs::source(1).releases == 1,
+          "No terminal notification after manual retirement");
+    f.player.load({3, LocalFile{"/music/track.flac"}, {}});
+    f.player.stop();
+    fake_obs::tick();
+    check(fake_obs::source_count() == 2, "Stop cancels a load not yet processed by OBS");
+}
+
+void stale_sample() {
+    // Contract: the owner can issue a replacement during a backend sample;
+    // the old result cannot be relabelled with the new token or overwrite status.
+    Fixture f;
+    f.load(1);
+    f.ready(0);
+    fake_obs::source(0).position = 2000;
+    fake_obs::before_duration([&] { f.player.load({2, LocalFile{"/music/track.flac"}, {}}); });
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::loading && f.events.back().token == 2,
+          "In-flight status does not overwrite the replacement load");
+    fake_obs::tick();
+    f.ready(1);
+    check(f.events.back().token == 2 && f.player.status().position == 1s,
+          "Replacement samples carry their own token");
+}
+
+void conservative_terminal_and_timeout() {
+    // Contract: OBS 32.2.2 collapses errors and EOF into media_ended. Even a
+    // played file at its reported duration must not advance the EOF counter.
+    Fixture f;
+    f.load(1);
+    f.ready(0, 8s, 8s);
+    fake_obs::ended(0);
+    fake_obs::tick();
+    f.failed(1);
+    const auto count = f.events.size();
+    fake_obs::ended(0);
+    fake_obs::tick();
+    check(f.events.size() == count, "Terminal diagnostic is delivered at most once");
+    f.load(2);
+    fake_obs::source(1).state = OBS_MEDIA_STATE_ENDED;
+    fake_obs::tick();
+    f.failed(2);
+    f.load(3);
+    fake_obs::source(2).state = OBS_MEDIA_STATE_PLAYING;
+    f.now += 4999ms;
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::loading, "Opening deadline not reached");
+    f.now += 1ms;
+    fake_obs::tick();
+    f.failed(3);
+    check(std::get<PlaybackFailed>(f.events.back().data).message.find("timed out") !=
+              std::string::npos,
+          "Silent decoder produces a bounded opening failure while ticks run");
+    f.load(4);
+    fake_obs::source(3).state = OBS_MEDIA_STATE_ERROR;
+    fake_obs::tick();
+    f.failed(4);
+    f.load(5);
+    fake_obs::source(4).state = OBS_MEDIA_STATE_STOPPED;
+    fake_obs::tick();
+    f.failed(5);
+}
+
+void unsupported_and_invalid_loads() {
+    // Contract: unsupported media/options and a nonnull invalid OBS source
+    // produce an attempt-scoped diagnostic rather than silent fallback.
+    Fixture f;
+    f.player.load({1, RemoteMedia{"https://example.invalid/live"}, {}});
+    fake_obs::tick();
+    f.failed(1);
+    f.load(2, {false, false, 201});
+    f.failed(2);
+    f.player.load({3, LocalFile{"relative.mp3"}, {}});
+    fake_obs::tick();
+    f.failed(3);
+    fake_obs::set_module_available(false);
+    f.load(4);
+    f.failed(4);
+    check(fake_obs::source_count() == 0, "Reject invalid requests before source allocation");
+    fake_obs::set_module_available(true);
+    fake_obs::set_invalid_creation(true);
+    f.load(5);
+    f.failed(5);
+    check(fake_obs::source(0).releases == 1 && fake_obs::live_settings() == 0,
+          "Invalid nonnull source and its settings are released");
+}
+
+void independent_instances_and_unknown_duration() {
+    // Contract: sources may reuse numeric tokens, but share no attempt state.
+    Fixture a;
+    Fixture b;
+    a.player.load({1, LocalFile{"/music/a.wav"}, {}});
+    b.player.load({1, LocalFile{"/music/b.wav"}, {}});
+    fake_obs::tick();
+    auto& first = fake_obs::source(0);
+    first.state = OBS_MEDIA_STATE_PLAYING;
+    first.width = 1920;
+    first.position = -1;
+    first.duration = 0;
+    fake_obs::tick();
+    check(a.player.status().state == PlayerState::playing && !a.player.status().duration &&
+              !a.player.status().position && !a.player.status().seekable &&
+              b.player.status().state == PlayerState::loading,
+          "Video readiness and unknown timeline belong only to the matching instance");
+    a.player.seek(1s);
+    fake_obs::tick();
+    check(first.seeks.empty(), "Unknown duration is not seekable in the spike");
+    a.player.set_event_sink({});
+    const auto count = a.events.size();
+    fake_obs::ended(0);
+    fake_obs::tick();
+    check(a.events.size() == count && a.player.status().state == PlayerState::failed &&
+              b.player.status().state == PlayerState::loading,
+          "Detached sink and independent second instance are unaffected by terminal callback");
+}
+
+void controller_never_counts_ambiguous_end() {
+    // Contract: use the real application controller with the concrete adapter;
+    // an ambiguous libobs terminal observation cannot complete a session.
+    auto player = std::make_unique<ObsPlayer>();
+    auto playlist = std::make_shared<const Playlist>(
+        std::vector<Entry>{MediaItem{1, LocalFile{"/music/a.wav"}, {}}});
+    PlaybackController controller{playlist, std::move(player), {}, {}, {false, false, 1}};
+    const auto drain = [&] {
+        while (controller.step()) {
+        }
+    };
+    controller.post(Start{});
+    drain();
+    fake_obs::tick();
+    fake_obs::source(0).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::source(0).duration = 1000;
+    fake_obs::source(0).position = 1000;
+    fake_obs::audio(0);
+    fake_obs::tick();
+    drain();
+    fake_obs::ended(0);
+    fake_obs::tick();
+    drain();
+    const auto state = controller.snapshot();
+    check(state.session == SessionState::failed && state.completed_items == 0,
+          "Ambiguous end is failure, not an item-limit completion");
+}
+
+void detach_quiesces_sink() {
+    // Contract: a callback can be in flight on the video thread while the
+    // owner detaches. Coordinate both threads explicitly, without sleeps.
+    Fixture f;
+    f.load(1);
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered = false;
+    bool release = false;
+    bool detaching = false;
+    bool detached = false;
+    f.player.set_event_sink([&](PlayerEvent) {
+        std::unique_lock lock(mutex);
+        entered = true;
+        changed.notify_all();
+        changed.wait(lock, [&] { return release; });
+    });
+    fake_obs::source(0).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::source(0).width = 10;
+    std::jthread tick_thread([] { fake_obs::tick(); });
+    {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return entered; });
+    }
+    std::jthread owner([&] {
+        {
+            std::lock_guard lock(mutex);
+            detaching = true;
+            changed.notify_all();
+        }
+        f.player.set_event_sink({});
+        {
+            std::lock_guard lock(mutex);
+            detached = true;
+        }
+    });
+    bool detached_early;
+    {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return detaching; });
+        detached_early = detached;
+        release = true;
+        changed.notify_all();
+    }
+    tick_thread.join();
+    owner.join();
+    check(!detached_early && detached, "Detach cannot return while a sink call is in flight");
+    fake_obs::source(0).position = 100;
+    entered = false;
+    fake_obs::tick();
+    check(!entered, "No sink calls after detachment returns");
+}
+
+void requires_host_context() {
+    fake_obs::set_initialized(false);
+    bool rejected = false;
+    try {
+        ObsPlayer player;
+    } catch (const std::logic_error&) {
+        rejected = true;
+    }
+    check(rejected && fake_obs::callback_count() == 0,
+          "Construction before OBS initialization registers no callback");
+}
+} // namespace
+
+int main() {
+    const std::pair<const char*, void (*)()> tests[] = {
+        {"Deferred load, readiness, options and observed transport", load_and_transport},
+        {"Manual stop and replacement retire the original attempt", retirement_and_replacement},
+        {"An in-flight sample cannot replace a newer token", stale_sample},
+        {"Ambiguous terminal states and bounded opening", conservative_terminal_and_timeout},
+        {"Unsupported requests and invalid source allocation", unsupported_and_invalid_loads},
+        {"Independent instances and unknown timeline", independent_instances_and_unknown_duration},
+        {"Controller never counts an ambiguous OBS end", controller_never_counts_ambiguous_end},
+        {"Sink detachment quiesces in-flight delivery", detach_quiesces_sink},
+        {"Initialized host is a construction precondition", requires_host_context},
+    };
+    for (const auto& [name, run] : tests) {
+        fake_obs::reset();
+        try {
+            run();
+            check(fake_obs::callback_count() == 0, "Destructor removes video tick callback");
+            check(fake_obs::live_settings() == 0, "No settings references leaked");
+            check(fake_obs::logged_errors() == 0, "No unexpected C callback exceptions");
+            for (std::size_t i = 0; i < fake_obs::source_count(); ++i) {
+                check(fake_obs::source(i).releases == 1 &&
+                          fake_obs::source(i).disconnected_before_release,
+                      "Every child released exactly once after callbacks disconnected");
+            }
+            std::cout << "PASS: " << name << '\n';
+        } catch (const std::exception& e) {
+            std::cerr << "FAIL: " << name << ": " << e.what() << '\n';
+            return 1;
+        }
+    }
+}

@@ -650,3 +650,20 @@ replacement/same-path scan options. All 13 dependency-free CTest targets passed;
 10 modified C++ files formatted, second pass unchanged. Qt, FFmpeg and JSON-enabled
 v21 builds were not verified here. GUI validation and real OBS backend are next.
 See PROJECT_CONTEXT.txt and NEXT_PROMPT.txt for the self-contained handoff.
+
+## v22 — experimental isolated OBS Player adapter
+
+Optional `BUILD_OBS_PLAYER` target pins libobs 32.2.2, with one private Media Source
+per playback token, video-tick command dispatch and observed status/transport.
+The controller and preview are unchanged. Nine deterministic adapter contract cases
+compile the production implementation against a test-only API double.
+
+Important: upstream `media_ended` cannot reliably distinguish EOF and decoder failure.
+All ambiguous endings intentionally fail rather than increment completion count.
+Local input only; no parent source registration, audio/video routing or lifecycle
+integration yet. See [OBS_BACKEND.md](OBS_BACKEND.md) for API evidence, build instructions,
+limitations and next milestone.
+
+Verification: v21 baseline 13/13; v22 core-only and JSON-enabled core 14/14 each.
+Six new C++ files formatted using clangd, second pass unchanged. Real OBS-enabled
+configure blocked by missing SDK; Qt/FFmpeg and live OBS tests not performed.
