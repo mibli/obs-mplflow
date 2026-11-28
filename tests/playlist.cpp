@@ -1,16 +1,105 @@
 #include "core/playlist.hpp"
-#include <stdexcept>
+
 #include <iostream>
+#include <stdexcept>
+#include <string_view>
+
 using namespace playlist;
-void check(bool value) { if (!value) throw std::runtime_error("check failed"); }
+
+namespace {
+
+void check(bool condition, std::string_view description) {
+    if (!condition) {
+        throw std::runtime_error(std::string(description));
+    }
+}
+
+MediaItem file(ItemId id, const char* path) {
+    return {id, LocalFile{path}, {}};
+}
+
+void flattened_access() {
+    // Contract: folders contribute their children in order; empty folders contribute nothing.
+    const Playlist playlist({file(1, "/music/a.mp3"),
+                             DirectoryEntry{2, "/music", {file(3, "/music/b.mp3")}},
+                             DirectoryEntry{4, "/empty", {}},
+                             file(5, "/music/a.mp3")});
+    check(playlist.size() == 3, "Only playable items count");
+    check(playlist.at(0) && playlist.at(0)->id == 1, "First standalone item");
+    check(playlist.at(1) && playlist.at(1)->id == 3, "Directory child follows standalone item");
+    check(playlist.at(2) && playlist.at(2)->id == 5, "Empty directory is skipped");
+    check(!playlist.at(3), "Out-of-range index returns null");
+    check(playlist.index_of(3) == 1, "Child identity resolves to flattened position");
+    check(!playlist.index_of(2), "Directory identity is not playable");
+    check(!playlist.index_of(999), "Unknown identity has no position");
+}
+
+void display_names() {
+    // Contract: embedded title takes precedence, with filename/URL as fallback.
+    auto item = file(1, "/music/a.mp3");
+    check(item.display_name() == "a.mp3", "Filename fallback");
+    item.metadata.title = "A";
+    check(item.display_name() == "A", "Embedded title takes precedence");
+    const MediaItem remote{2, RemoteMedia{"https://example.org"}, {}};
+    check(remote.display_name() == "https://example.org", "URL fallback");
+}
+
+void refreshed_identity() {
+    // Contract: a new revision may change indices but does not mutate an older snapshot.
+    const auto a = file(1, "/music/a.mp3");
+    const auto b = file(3, "/music/b.mp3");
+    const Playlist original({a, DirectoryEntry{2, "/music", {b}}});
+    const Playlist refreshed({a, DirectoryEntry{2, "/music", {file(4, "/music/new.mp3"), b}}});
+    check(original.index_of(3) == 1, "Old revision retains original position");
+    check(refreshed.index_of(3) == 2, "Same identity moves in refreshed revision");
+}
+
+void empty_playlist() {
+    // Contract: an empty playlist has no playable positions.
+    const Playlist playlist;
+    check(playlist.size() == 0, "Empty size");
+    check(!playlist.at(0), "Empty playlist has no first item");
+}
+
+void unique_identity() {
+    // Contract: IDs identify occurrences, not paths; duplicates and zero are invalid.
+    const auto a = file(1, "/music/a.mp3");
+    const auto b = file(2, "/music/a.mp3");
+    check(Playlist({a, b}).size() == 2, "Duplicate paths with distinct IDs are valid");
+    for (const auto& entries : {std::vector<Entry>{a, a},
+                                std::vector<Entry>{file(0, "/music/zero.mp3")},
+                                std::vector<Entry>{a, DirectoryEntry{3, "/music", {a}}}}) {
+        bool rejected = false;
+        try {
+            const Playlist invalid(entries);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check(rejected, "Invalid identity must be rejected");
+    }
+}
+
+} // namespace
+
 int main() {
-    MediaItem a{1,LocalFile{"/music/a.mp3"},{}}, b{3,LocalFile{"/music/b.mp3"},Metadata{"B"}}, c{4,RemoteMedia{"https://example.org"},{}};
-    Playlist p({a,DirectoryEntry{2,"/music",{b,c}},DirectoryEntry{5,"/empty",{}},MediaItem{6,a.location,{}}});
-    check(p.size()==4); check(p.at(0)->id==1); check(p.at(1)->id==3); check(p.at(2)->id==4); check(p.at(3)->id==6); check(!p.at(4));
-    check(p.index_of(3)==1); check(!p.index_of(2)); check(!p.index_of(999));
-    check(a.display_name()=="a.mp3"); check(b.display_name()=="B"); check(c.display_name()=="https://example.org");
-    Playlist refreshed({a,DirectoryEntry{2,"/music",{MediaItem{7,LocalFile{"/music/new.mp3"},{}},b,c}}});
-    check(refreshed.index_of(3)==2); check(p.index_of(3)==1); check(Playlist{}.size()==0);
-    bool rejected=false; try { Playlist duplicate({a,a}); } catch (const std::invalid_argument&) { rejected=true; } check(rejected);
-    std::cout << "Playlist tests passed\n";
+    struct Test {
+        const char* name;
+        void (*run)();
+    };
+    const Test tests[] = {{"Flattened access preserves configured order", flattened_access},
+                          {"Display names use metadata with locator fallback", display_names},
+                          {"Refresh preserves identity and old revisions", refreshed_identity},
+                          {"Empty playlists expose no media", empty_playlist},
+                          {"Occurrence IDs are unique and nonzero", unique_identity}};
+    int failures = 0;
+    for (const auto& test : tests) {
+        try {
+            test.run();
+            std::cout << "PASS: " << test.name << '\n';
+        } catch (const std::exception& error) {
+            ++failures;
+            std::cerr << "FAIL: " << test.name << ": " << error.what() << '\n';
+        }
+    }
+    return failures == 0 ? 0 : 1;
 }

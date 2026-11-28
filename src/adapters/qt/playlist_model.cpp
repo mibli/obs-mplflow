@@ -87,7 +87,14 @@ QVariant PlaylistModel::data(const QModelIndex& i, int role) const {
     }
     if (role == Qt::DecorationRole && i.column()==Title && active) return QApplication::style()->standardIcon(QStyle::SP_MediaPlay);
     if (role == Qt::FontRole && active) { QFont f; f.setBold(true); return f; }
-    if (role == Qt::ForegroundRole && i.internalId()!=0 && !active) return QApplication::palette().brush(QPalette::Disabled,QPalette::Text);
+    if (role == Qt::ForegroundRole && i.internalId()!=0 && !active) {
+        const auto palette = QApplication::palette();
+        const auto fg = palette.color(QPalette::Text);
+        const auto bg = palette.color(QPalette::Base);
+        return QBrush(QColor::fromRgbF(0.75 * fg.redF() + 0.25 * bg.redF(),
+                                      0.75 * fg.greenF() + 0.25 * bg.greenF(),
+                                      0.75 * fg.blueF() + 0.25 * bg.blueF()));
+    }
     if (role == Qt::ToolTipRole) {
         QString locator = std::holds_alternative<LocalFile>(m->location) ? pathText(std::get<LocalFile>(m->location).path) : text(std::get<RemoteMedia>(m->location).url);
         if (!m->metadata.license.empty()) locator += "\n" + text(m->metadata.license);

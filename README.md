@@ -40,3 +40,17 @@ Validate the Qt model in the standalone app, ideally with `QAbstractItemModelTes
 ## Verification
 
 The core target and tests were compiled and executed successfully with GCC/CMake in the generation environment. Qt 6 development packages were unavailable there; the preview has not been compiled or run there.
+
+## Second preview iteration
+
+The side toolbar supports adding files, folders and URLs, removing and reordering top-level entries, and changing their locators. Folder children remain read-only but playable. New directories are empty until a resolver is implemented; Refresh reports that limitation. Transport is mock playback only. Loop, shuffle, visibility/restart policy, hardware decoding, close-on-inactive, automatic directory refresh and speed are UI controls only; no policy or decoder is connected. The preview resets the model and expands folders after edits; it restores the edited top-level selection where possible. Removing or changing the active item stops mock playback; production behavior will follow the design contract. Video preview is intentionally deferred to the OBS adapter.
+
+## Formatting
+
+The repository includes `.clang-format` (four spaces, 100 columns, left-aligned pointers). Run from the repository root:
+
+```sh
+find src tests tools -type f \( -name '*.cpp' -o -name '*.hpp' \) -exec clang-format -i {} +
+```
+
+Tests are named by contract, and each assertion has a diagnostic message. Use `ctest --test-dir build -V` to see individual contract results. The core tests pass in this iteration. Qt and clang-format are unavailable in the generation environment; the GUI has not been compiled here and formatting has not been verified by clang-format.
