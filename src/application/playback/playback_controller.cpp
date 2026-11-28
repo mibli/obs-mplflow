@@ -1,5 +1,8 @@
 #include "application/playback/playback_controller.hpp"
 
+#include "core/playlist_editor.hpp"
+
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -8,14 +11,24 @@
 namespace playlist::playback {
 
 PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player> player,
-                                       PlayerOptions options)
+                                       PlayerOptions options,
+                                       std::optional<ItemId> restored_high_water_mark)
     : playlist_(std::move(playlist)), player_(std::move(player)), options_(options) {
     if (!playlist_ || !player_ || options_.speed_percent == 0) {
         throw std::invalid_argument("Controller requires playlist, player and nonzero speed");
     }
+    ItemId maximum = 0;
+    for (const auto& entry : playlist_->entries()) {
+        maximum = std::max(maximum, std::visit([](const auto& value) { return value.id; }, entry));
+    }
     for (std::size_t i = 0; i < playlist_->size(); ++i) {
+        maximum = std::max(maximum, playlist_->at(i)->id);
         ids_.push_back(playlist_->at(i)->id);
     }
+    if (restored_high_water_mark && *restored_high_water_mark < maximum) {
+        throw std::invalid_argument("Restored identity high-water mark is below existing IDs");
+    }
+    allocator_ = ItemIdAllocator(restored_high_water_mark.value_or(maximum));
     order_.reset(ids_);
     player_->set_event_sink([this](PlayerEvent event) { enqueue(std::move(event)); });
 }
@@ -49,7 +62,70 @@ bool PlaybackController::step() {
 }
 
 ControllerSnapshot PlaybackController::snapshot() const {
-    return {playlist_, order_.sequence(), order_.current(), token_, session_, status_, error_};
+    return {playlist_, order_.sequence(), order_.current(),
+            token_,    session_,          status_,
+            error_,    edit_error_,       allocator_.high_water_mark()};
+}
+
+void PlaybackController::replace_playlist(Playlist playlist) {
+    // Prepare everything before committing. A reader on the owner thread sees
+    // either the old coherent state or the new one, never a partial revision.
+    auto next = std::make_shared<const Playlist>(std::move(playlist));
+    std::vector<ItemId> ids;
+    ids.reserve(next->size());
+    for (std::size_t i = 0; i < next->size(); ++i) {
+        ids.push_back(next->at(i)->id);
+    }
+    auto order = order_;
+    if (ids != ids_) {
+        order.reconcile(ids);
+    }
+    playlist_ = std::move(next);
+    ids_ = std::move(ids);
+    order_ = std::move(order);
+    if (ids_.empty() && session_ == SessionState::active) {
+        stop(SessionState::stopped);
+    }
+}
+
+void PlaybackController::handle_edit(const EditCommand& command) {
+    try {
+        auto next = std::visit(
+            [this](const auto& action) -> Playlist {
+                using T = std::decay_t<decltype(action)>;
+                if constexpr (std::is_same_v<T, InsertMedia>) {
+                    return edit::insert(*playlist_, action.position,
+                                        MediaItem{allocator_.allocate(), action.location, {}});
+                } else if constexpr (std::is_same_v<T, InsertDirectory>) {
+                    return edit::insert(*playlist_, action.position,
+                                        DirectoryEntry{allocator_.allocate(), action.path, {}});
+                } else if constexpr (std::is_same_v<T, RemoveEntry>) {
+                    return edit::remove(*playlist_, action.id);
+                } else if constexpr (std::is_same_v<T, MoveEntry>) {
+                    return edit::move(*playlist_, action.id, action.position);
+                } else if constexpr (std::is_same_v<T, ConfigureMedia>) {
+                    return edit::configure_media(*playlist_, action.id, allocator_.allocate(),
+                                                 action.location);
+                } else if constexpr (std::is_same_v<T, ConfigureDirectory>) {
+                    return edit::configure_directory(*playlist_, action.id, allocator_.allocate(),
+                                                     action.path);
+                } else if constexpr (std::is_same_v<T, RefreshDirectory>) {
+                    return edit::refresh_directory(*playlist_, action.id, action.paths,
+                                                   [this] { return allocator_.allocate(); });
+                } else {
+                    return edit::update_metadata(*playlist_, action.id, action.metadata);
+                }
+            },
+            command);
+        replace_playlist(std::move(next));
+        edit_error_.clear();
+    } catch (const std::invalid_argument& error) {
+        edit_error_ = error.what();
+    } catch (const std::out_of_range& error) {
+        edit_error_ = error.what();
+    } catch (const std::overflow_error& error) {
+        edit_error_ = error.what();
+    }
 }
 
 void PlaybackController::load(ItemId id) {
@@ -103,7 +179,9 @@ void PlaybackController::handle(const Command& command) {
     std::visit(
         [this](const auto& action) {
             using T = std::decay_t<decltype(action)>;
-            if constexpr (std::is_same_v<T, Start>) {
+            if constexpr (std::is_same_v<T, EditCommand>) {
+                handle_edit(action);
+            } else if constexpr (std::is_same_v<T, Start>) {
                 if (session_ == SessionState::active) {
                     return;
                 }
@@ -165,8 +243,26 @@ void PlaybackController::handle(const PlayerEvent& event) {
     } else if (const auto* failure = std::get_if<PlaybackFailed>(&event.data)) {
         // First increment: fail closed; skipping failed candidates comes with policy work.
         fail(failure->message);
+    } else if (const auto* discovered = std::get_if<MetadataDiscovered>(&event.data)) {
+        const auto id = order_.current();
+        const auto index = id ? playlist_->index_of(*id) : std::nullopt;
+        if (index) {
+            // Partial backend tags must not erase already discovered information.
+            auto metadata = playlist_->at(*index)->metadata;
+            const auto& incoming = discovered->metadata;
+            if (!incoming.title.empty())
+                metadata.title = incoming.title;
+            if (!incoming.artist.empty())
+                metadata.artist = incoming.artist;
+            if (!incoming.license.empty())
+                metadata.license = incoming.license;
+            if (!incoming.copyright.empty())
+                metadata.copyright = incoming.copyright;
+            if (incoming.duration)
+                metadata.duration = incoming.duration;
+            replace_playlist(edit::update_metadata(*playlist_, *id, std::move(metadata)));
+        }
     }
-    // Metadata events are intentionally deferred until playlist mutation integration.
 }
 
 } // namespace playlist::playback

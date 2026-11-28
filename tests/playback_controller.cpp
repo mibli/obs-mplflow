@@ -185,6 +185,95 @@ void loading_and_ingress() {
     check(f.controller.snapshot().session == SessionState::stopped, "Cancelled load cannot resume");
     check(f.controller.snapshot().player.state == PlayerState::stopped, "Late readiness ignored");
 }
+void edits_preserve_active_attempt() {
+    // Contract: edits publish a coherent playlist and traversal without restarting the decoder.
+    Fixture f;
+    f.start();
+    const auto old = f.controller.snapshot();
+    f.command(EditCommand{InsertMedia{1, LocalFile{"/music/c.mp3"}}});
+    auto state = f.controller.snapshot();
+    check(state.order == std::vector<ItemId>{1, 3, 2}, "Pending order reflects insertion");
+    check(state.token == old.token, "Insertion preserves token");
+    check(old.playlist->size() == 2, "Old snapshot unchanged");
+    f.command(EditCommand{MoveEntry{2, 1}});
+    check(f.controller.snapshot().order == std::vector<ItemId>{1, 2, 3}, "Pending reorder");
+    f.command(EditCommand{RemoveEntry{1}});
+    state = f.controller.snapshot();
+    check(state.current == 1 && state.token == old.token, "Removed current finishes");
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().current == 2, "EOF advances to surviving item");
+}
+
+void replacement_and_metadata() {
+    // Contract: replacing a locator retires its identity, not the current decoder attempt;
+    // delayed metadata must never be applied to the replacement.
+    Fixture f;
+    f.start();
+    const auto token = *f.controller.snapshot().token;
+    f.command(EditCommand{ConfigureMedia{1, LocalFile{"/music/new.mp3"}}});
+    check(f.controller.snapshot().playlist->at(0)->id == 3, "Replacement has fresh ID");
+    f.player->discover_metadata(Metadata{"Old title"});
+    f.drain();
+    check(f.controller.snapshot().playlist->at(0)->metadata.title.empty(), "Old metadata ignored");
+    f.command(Select{3});
+    f.player->deliver_delayed({token, MetadataDiscovered{Metadata{"Stale title"}}});
+    f.player->discover_metadata(Metadata{"New title"});
+    f.drain();
+    check(f.controller.snapshot().playlist->at(0)->metadata.title == "New title",
+          "Current metadata applied");
+    f.command(EditCommand{UpdateMetadata{3, Metadata{"Title", "Artist", "CC0"}}});
+    f.player->discover_metadata(Metadata{"Updated title"});
+    f.drain();
+    check(f.controller.snapshot().playlist->at(0)->metadata.license == "CC0",
+          "Partial backend tags preserve license");
+}
+
+void refresh_and_invalid_edits() {
+    // Contract: refresh preserves retained IDs; invalid edits leave playback and snapshots intact.
+    Fixture f;
+    f.start();
+    f.command(EditCommand{InsertDirectory{2, "/music/ambient"}});
+    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/a.mp3", "/music/ambient/b.mp3"}}});
+    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/b.mp3", "/music/ambient/c.mp3"}}});
+    const auto before = f.controller.snapshot();
+    check(before.order == std::vector<ItemId>{1, 2, 5, 6}, "Retained child ID preserved");
+    f.command(EditCommand{RemoveEntry{5}});
+    auto after = f.controller.snapshot();
+    check(!after.edit_error.empty(), "Invalid child edit reported");
+    check(after.playlist == before.playlist && after.token == before.token,
+          "Rejected edit leaves active state intact");
+    f.command(EditCommand{RemoveEntry{3}});
+    f.command(EditCommand{RemoveEntry{2}});
+    f.command(EditCommand{RemoveEntry{1}});
+    after = f.controller.snapshot();
+    check(after.session == SessionState::stopped && !after.token,
+          "Empty playlist stops and retires token");
+    check(after.edit_error.empty(), "Successful edit clears diagnostic");
+    f.command(EditCommand{InsertMedia{0, LocalFile{"/music/other.mp3"}}});
+    check(f.controller.snapshot().playlist->at(0)->id == 7, "Removed IDs never reused");
+}
+
+void restored_allocator() {
+    // Contract: the allocator resumes above the persisted high-water mark, including deleted IDs.
+    auto list =
+        std::make_shared<const Playlist>(std::vector<Entry>{DirectoryEntry{8, "/music", {}}});
+    PlaybackController controller(list, std::make_unique<MockPlayer>(), {}, 42);
+    controller.post(EditCommand{InsertMedia{1, LocalFile{"/music/a.mp3"}}});
+    while (controller.step()) {
+    }
+    check(controller.snapshot().playlist->at(0)->id == 43,
+          "Restored allocation continues above watermark");
+    check(controller.snapshot().identity_high_water_mark == 43,
+          "Watermark exposed for serialization");
+    bool rejected = false;
+    try {
+        PlaybackController invalid(list, std::make_unique<MockPlayer>(), {}, 7);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    check(rejected, "Restored watermark below directory ID rejected");
+}
 } // namespace
 
 int main() {
@@ -193,6 +282,11 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"Edits preserve active playback and reconcile pending order",
+         edits_preserve_active_attempt},
+        {"Replacement and metadata respect occurrence identity", replacement_and_metadata},
+        {"Refresh, invalid edits and empty playlist behavior", refresh_and_invalid_edits},
+        {"Restored identity allocator respects high-water mark", restored_allocator},
         {"Natural playback advances and completes exactly once", start_and_natural_completion},
         {"Stop invalidates the attempt and rejects late EOF", stop_and_stale_events},
         {"Selection, history and transport remain independent", selection_and_transport},
