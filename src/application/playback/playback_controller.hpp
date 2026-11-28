@@ -1,5 +1,6 @@
 #pragma once
 
+#include "application/discovery/discovery.hpp"
 #include "application/playback/player.hpp"
 #include "core/item_id_allocator.hpp"
 #include "core/playback_order.hpp"
@@ -75,11 +76,17 @@ struct ConfigureDirectory {
     ItemId id;
     std::filesystem::path path;
 };
-// Only a successful, ordered scan may be submitted. Async scheduling and
-// generation checks will be introduced with the resolver integration.
+// Explicit, already-resolved edit. Supersedes any pending asynchronous scan.
 struct RefreshDirectory {
     ItemId id;
     std::vector<std::filesystem::path> paths;
+};
+struct RequestDirectoryScan {
+    ItemId id;
+    bool recursive = false;
+};
+struct RequestMetadataProbe {
+    ItemId id;
 };
 struct UpdateMetadata {
     ItemId id;
@@ -88,9 +95,9 @@ struct UpdateMetadata {
 using EditCommand =
     std::variant<InsertMedia, InsertDirectory, RemoveEntry, MoveEntry, ConfigureMedia,
                  ConfigureDirectory, RefreshDirectory, UpdateMetadata>;
-using Command =
-    std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
-                 SetPlaybackPolicy, SetLifecyclePolicy, SetSourceActive, SetStreamingEstablished>;
+using Command = std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
+                             SetPlaybackPolicy, SetLifecyclePolicy, SetSourceActive,
+                             SetStreamingEstablished, RequestDirectoryScan, RequestMetadataProbe>;
 
 struct ControllerSnapshot {
     Snapshot playlist;
@@ -112,6 +119,9 @@ struct ControllerSnapshot {
     bool streaming_established;
     bool waiting_for_stream;
     bool paused_by_visibility;
+    bool waiting_for_discovery;
+    std::map<ItemId, std::uint64_t> pending_discovery;
+    std::map<ItemId, std::string> discovery_errors;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -122,7 +132,8 @@ class PlaybackController final {
     PlaybackController(Snapshot playlist, std::unique_ptr<Player> player,
                        PlayerOptions options = {},
                        std::optional<ItemId> restored_high_water_mark = std::nullopt,
-                       PlaybackPolicy policy = {}, LifecyclePolicy lifecycle = {});
+                       PlaybackPolicy policy = {}, LifecyclePolicy lifecycle = {},
+                       std::unique_ptr<discovery::Discovery> discovery = {});
     ~PlaybackController();
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
@@ -133,10 +144,16 @@ class PlaybackController final {
     [[nodiscard]] ControllerSnapshot snapshot() const;
 
   private:
-    using Message = std::variant<Command, PlayerEvent>;
+    using Message = std::variant<Command, PlayerEvent, discovery::Result>;
     void enqueue(Message message);
     void handle(const Command& command);
     void handle(const PlayerEvent& event);
+    void handle(const discovery::Result& result);
+    void sync_discovery(const Playlist* previous);
+    void request_scan(ItemId id, bool recursive);
+    void request_probe(ItemId id);
+    void submit_discovery(ItemId id, std::variant<discovery::Scan, discovery::Probe> operation);
+    void cancel_discovery(ItemId id);
     void handle_edit(const EditCommand& command);
     void replace_playlist(Playlist playlist);
     void load(ItemId id);
@@ -151,6 +168,7 @@ class PlaybackController final {
     void start_session();
     void set_source_active(bool active);
     void reevaluate_activation();
+    [[nodiscard]] bool has_pending_scan() const;
     void cancel_automatic_intent();
     [[nodiscard]] std::optional<ItemId> next_failure_candidate();
 
@@ -179,6 +197,10 @@ class PlaybackController final {
     // Frozen candidate set for one consecutive failure episode. New discoveries
     // cannot extend it; successful EOF or manual navigation resets it.
     std::optional<std::unordered_set<ItemId>> failure_candidates_;
+    std::unique_ptr<discovery::Discovery> discovery_;
+    std::uint64_t discovery_generation_ = 0;
+    std::map<ItemId, std::uint64_t> pending_discovery_;
+    std::map<ItemId, std::string> discovery_errors_;
     std::mutex ingress_mutex_;
     std::deque<Message> ingress_;
 };

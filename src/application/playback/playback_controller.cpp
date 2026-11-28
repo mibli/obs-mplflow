@@ -13,9 +13,10 @@ namespace playlist::playback {
 PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player> player,
                                        PlayerOptions options,
                                        std::optional<ItemId> restored_high_water_mark,
-                                       PlaybackPolicy policy, LifecyclePolicy lifecycle)
+                                       PlaybackPolicy policy, LifecyclePolicy lifecycle,
+                                       std::unique_ptr<discovery::Discovery> discovery)
     : playlist_(std::move(playlist)), player_(std::move(player)), options_(options),
-      policy_(policy), lifecycle_(lifecycle) {
+      policy_(policy), lifecycle_(lifecycle), discovery_(std::move(discovery)) {
     if (!playlist_ || !player_ || options_.speed_percent == 0) {
         throw std::invalid_argument("Controller requires playlist, player and nonzero speed");
     }
@@ -35,10 +36,23 @@ PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player
     }
     allocator_ = ItemIdAllocator(restored_high_water_mark.value_or(maximum));
     order_.reset(ids_, policy_.shuffle);
-    player_->set_event_sink([this](PlayerEvent event) { enqueue(std::move(event)); });
+    // Constructor failure must also quiesce callbacks before members unwind.
+    try {
+        if (discovery_) {
+            discovery_->set_sink([this](discovery::Result result) { enqueue(std::move(result)); });
+            sync_discovery(nullptr);
+        }
+        player_->set_event_sink([this](PlayerEvent event) { enqueue(std::move(event)); });
+    } catch (...) {
+        if (discovery_)
+            discovery_->shutdown();
+        throw;
+    }
 }
 
 PlaybackController::~PlaybackController() {
+    if (discovery_)
+        discovery_->shutdown();
     player_->set_event_sink({});
     player_->stop();
 }
@@ -84,7 +98,10 @@ ControllerSnapshot PlaybackController::snapshot() const {
             source_active_,
             streaming_established_,
             activation_pending_ && lifecycle_.require_streaming && !streaming_established_,
-            paused_by_visibility_};
+            paused_by_visibility_,
+            activation_pending_ && session_ != SessionState::active && has_pending_scan(),
+            pending_discovery_,
+            discovery_errors_};
 }
 
 void PlaybackController::replace_playlist(Playlist playlist) {
@@ -100,6 +117,7 @@ void PlaybackController::replace_playlist(Playlist playlist) {
     if (ids != ids_) {
         order.reconcile(ids);
     }
+    const auto previous = playlist_;
     playlist_ = std::move(next);
     ids_ = std::move(ids);
     order_ = std::move(order);
@@ -109,6 +127,7 @@ void PlaybackController::replace_playlist(Playlist playlist) {
     if (failure_candidates_) {
         std::erase_if(*failure_candidates_, [this](ItemId id) { return !playlist_->index_of(id); });
     }
+    sync_discovery(previous.get());
     if (ids_.empty() && session_ == SessionState::active) {
         stop(SessionState::stopped);
     }
@@ -144,7 +163,13 @@ void PlaybackController::handle_edit(const EditCommand& command) {
             },
             command);
         replace_playlist(std::move(next));
+        // Explicit edits supersede pending work of the same kind.
+        if (const auto* refresh = std::get_if<RefreshDirectory>(&command))
+            cancel_discovery(refresh->id);
+        if (const auto* metadata = std::get_if<UpdateMetadata>(&command))
+            cancel_discovery(metadata->id);
         edit_error_.clear();
+        reevaluate_activation();
     } catch (const std::invalid_argument& error) {
         edit_error_ = error.what();
     } catch (const std::out_of_range& error) {
@@ -152,6 +177,119 @@ void PlaybackController::handle_edit(const EditCommand& command) {
     } catch (const std::overflow_error& error) {
         edit_error_ = error.what();
     }
+}
+
+void PlaybackController::cancel_discovery(ItemId id) {
+    if (discovery_)
+        discovery_->cancel(id);
+    pending_discovery_.erase(id);
+    discovery_errors_.erase(id);
+}
+
+void PlaybackController::submit_discovery(
+    ItemId id, std::variant<discovery::Scan, discovery::Probe> operation) {
+    if (!discovery_)
+        return;
+    if (discovery_generation_ == std::numeric_limits<std::uint64_t>::max()) {
+        discovery_errors_[id] = "Discovery generation exhausted";
+        return;
+    }
+    const auto generation = ++discovery_generation_;
+    pending_discovery_[id] = generation;
+    discovery_errors_.erase(id);
+    try {
+        discovery_->submit({id, generation, std::move(operation)});
+    } catch (const std::exception& e) {
+        pending_discovery_.erase(id);
+        discovery_errors_[id] = e.what();
+    }
+}
+
+void PlaybackController::request_scan(ItemId id, bool recursive) {
+    for (const auto& entry : playlist_->entries()) {
+        if (const auto* directory = std::get_if<DirectoryEntry>(&entry);
+            directory && directory->id == id) {
+            submit_discovery(id, discovery::Scan{directory->path, recursive});
+            return;
+        }
+    }
+}
+
+void PlaybackController::request_probe(ItemId id) {
+    if (const auto index = playlist_->index_of(id)) {
+        const auto& location = playlist_->at(*index)->location;
+        if (std::holds_alternative<LocalFile>(location))
+            submit_discovery(id, discovery::Probe{location});
+    }
+}
+
+void PlaybackController::sync_discovery(const Playlist* previous) {
+    if (!discovery_)
+        return;
+    const auto collect = [](const Playlist& playlist) {
+        std::unordered_set<ItemId> ids;
+        for (const auto& entry : playlist.entries()) {
+            if (const auto* directory = std::get_if<DirectoryEntry>(&entry)) {
+                ids.insert(directory->id);
+                for (const auto& child : directory->children)
+                    ids.insert(child.id);
+            } else
+                ids.insert(std::get<MediaItem>(entry).id);
+        }
+        return ids;
+    };
+    const auto old_ids = previous ? collect(*previous) : std::unordered_set<ItemId>{};
+    const auto new_ids = collect(*playlist_);
+    for (const auto id : old_ids)
+        if (!new_ids.contains(id))
+            cancel_discovery(id);
+    // Schedule only new identities, never on a metadata-only revision.
+    for (const auto& entry : playlist_->entries()) {
+        if (const auto* directory = std::get_if<DirectoryEntry>(&entry);
+            directory && !old_ids.contains(directory->id))
+            request_scan(directory->id, false);
+    }
+    for (const auto id : ids_) {
+        if (!old_ids.contains(id))
+            request_probe(id);
+    }
+}
+
+void PlaybackController::handle(const discovery::Result& result) {
+    const auto pending = pending_discovery_.find(result.id);
+    if (pending == pending_discovery_.end() || pending->second != result.generation)
+        return;
+    pending_discovery_.erase(pending);
+    if (const auto* failure = std::get_if<discovery::Failure>(&result.outcome)) {
+        discovery_errors_[result.id] = failure->message;
+        reevaluate_activation();
+        return;
+    }
+    if (const auto* paths = std::get_if<std::vector<std::filesystem::path>>(&result.outcome)) {
+        try {
+            replace_playlist(edit::refresh_directory(*playlist_, result.id, *paths,
+                                                     [this] { return allocator_.allocate(); }));
+        } catch (const std::exception& e) {
+            discovery_errors_[result.id] = e.what();
+        }
+    } else if (const auto* incoming = std::get_if<Metadata>(&result.outcome)) {
+        if (const auto index = playlist_->index_of(result.id)) {
+            // Playback or explicit tags already present take precedence over a delayed probe.
+            auto metadata = playlist_->at(*index)->metadata;
+            if (metadata.title.empty())
+                metadata.title = incoming->title;
+            if (metadata.artist.empty())
+                metadata.artist = incoming->artist;
+            if (metadata.license.empty())
+                metadata.license = incoming->license;
+            if (metadata.copyright.empty())
+                metadata.copyright = incoming->copyright;
+            if (!metadata.duration)
+                metadata.duration = incoming->duration;
+            replace_playlist(edit::update_metadata(*playlist_, result.id, std::move(metadata)));
+        }
+    }
+    reevaluate_activation();
 }
 
 void PlaybackController::load(ItemId id) {
@@ -342,11 +480,22 @@ void PlaybackController::start_session() {
     }
 }
 
+bool PlaybackController::has_pending_scan() const {
+    for (const auto& entry : playlist_->entries()) {
+        if (const auto* directory = std::get_if<DirectoryEntry>(&entry);
+            directory && pending_discovery_.contains(directory->id))
+            return true;
+    }
+    return false;
+}
+
 void PlaybackController::reevaluate_activation() {
     if (!source_active_ || !activation_pending_ ||
         (lifecycle_.require_streaming && !streaming_established_)) {
         return;
     }
+    if (session_ != SessionState::active && has_pending_scan())
+        return;
     activation_pending_ = false;
     if (session_ == SessionState::active) {
         if (paused_by_visibility_ && token_) {
@@ -393,6 +542,10 @@ void PlaybackController::handle(const Command& command) {
             using T = std::decay_t<decltype(action)>;
             if constexpr (std::is_same_v<T, EditCommand>) {
                 handle_edit(action);
+            } else if constexpr (std::is_same_v<T, RequestDirectoryScan>) {
+                request_scan(action.id, action.recursive);
+            } else if constexpr (std::is_same_v<T, RequestMetadataProbe>) {
+                request_probe(action.id);
             } else if constexpr (std::is_same_v<T, SetPlaybackPolicy>) {
                 set_policy(action.policy);
             } else if constexpr (std::is_same_v<T, SetLifecyclePolicy>) {

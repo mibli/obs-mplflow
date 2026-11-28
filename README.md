@@ -174,3 +174,48 @@ Eight additional controller contracts cover shuffle/live edits, loop/limit compo
 - The controller snapshot exposes policy, active/established state, waiting-for-stream, and visibility-pause state. The OBS adapter must map actual program activation and established streaming notifications and seed those values on construction; source showing/preview and program activation are not interchangeable. The adapter must implement decoder-specific close-when-inactive behavior compatibly with pause/resume; that is not implemented here.
 
 Seven additional deterministic integration contracts verify gate release and idempotence, cancellation/manual override, pause/resume and manual pause, loading and gated resume, restart and stale EOF, missing restart target and policy changes, and queued EOF inheriting pause intent. No changes to the Player port, MockPlayer, domain, Qt or FFmpeg adapters are required. Runtime OBS event mapping, GUI policy binding, workers, publication, duration and persistence remain future work.
+
+## v14: asynchronous discovery integration
+
+The application owns an optional `discovery::Discovery` port, injected into the
+controller constructor. `playlist-discovery-worker` provides `make_default_worker()`
+which delegates to the existing synchronous filesystem and optional FFmpeg adapters.
+No adapter dependency enters `playlist-application`. Each source gets its own worker;
+without injection the controller still supports explicit resolved edits as before.
+
+New/restored directories are scanned shallowly and new/restored local media are
+probed automatically. Newly discovered children are probed, surviving children are
+not re-probed on every scan, and remote media are left to playback metadata. Explicit
+`RequestDirectoryScan{id, recursive}` and `RequestMetadataProbe{id}` commands schedule
+work; recursive selection is per request for now, not persisted. The optional FFmpeg
+build returns Deferred when unavailable. Probe failure is diagnostic only and never
+excludes a playback candidate. Accepted probe tags fill missing fields; playback tags
+can replace nonempty values, and explicit metadata edits invalidate pending probes.
+A same-path content replacement still needs a future metadata invalidation policy.
+
+Results carry occurrence ID and a monotonically increasing, source-local generation.
+Only the latest outstanding generation is accepted. Removed or replaced occurrences
+cancel queued work, retire generations and remove diagnostics. Direct resolved edits
+supersede matching pending operations. Failed scans preserve children; successful
+empty scans clear them. Discovery results do not alter active playback tokens except
+through the existing empty-playlist stop rule. Snapshot fields `pending_discovery`,
+`discovery_errors`, and `waiting_for_discovery` expose independent discovery state.
+Automatic activation waits for pending directory scans (not metadata probes) before
+starting a new session, then reevaluates the stream gate. Manual start is not delayed;
+it uses the currently available playlist. Manual stop or deactivation cancels pending
+activation, not useful discovery work. Scans are applied as they arrive; active
+sessions do not wait for them at playback boundaries yet.
+
+The worker is a single thread per source with at most one queued request per ID plus
+one running request. Superseding a queued request replaces it in place; cancellation
+removes queued work. The queue lock is never held across I/O or result delivery.
+Shutdown discards pending work, clears the sink and joins before controller members
+are destroyed. Running synchronous I/O cannot currently be interrupted: teardown can
+wait for that operation, especially on slow/mounted filesystems. No implicit retries,
+no periodic refresh, no worker-to-controller direct mutation. The owner still drains
+messages explicitly; cross-thread snapshot publication and executor wake-up are future
+work. Pending requests are bounded by occurrence count, not a fixed global cap.
+
+The discovery suite checks stale scan and probe rejection, failed versus empty scan,
+explicit metadata precedence, removal cancellation, startup waiting, real resolver
+and optional FFmpeg wiring, and worker request coalescing with condition variables.
