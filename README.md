@@ -219,3 +219,63 @@ work. Pending requests are bounded by occurrence count, not a fixed global cap.
 The discovery suite checks stale scan and probe rejection, failed versus empty scan,
 explicit metadata precedence, removal cancellation, startup waiting, real resolver
 and optional FFmpeg wiring, and worker request coalescing with condition variables.
+
+## v15: controller execution and immutable publication
+
+`ControllerRuntime` owns a `PlaybackController` and a single `std::jthread` per
+source. The controller's existing FIFO remains the only ingress for commands,
+player events and discovery results. Producers notify a stop-aware condition
+variable after enqueueing; `wait_step(stop_token)` blocks without polling and
+processes one message outside the queue mutex. `step()` remains available for
+manual deterministic tests. Do not mix the two execution modes or retain an
+external controller pointer after transferring ownership to the runtime.
+
+Source initialization and playback activation are distinct. Constructing the
+controller schedules restored directories and local metadata probes immediately;
+the runtime processes their results independently of scene/source visibility.
+Automatic activation waits for initial directory discovery and the streaming
+condition, but not metadata probes. The OBS adapter must create the runtime when
+its source is created/restored (not when first shown), and supply the effective
+activation state, including scene/source visibility semantics, when integrated.
+The current runtime and discovery worker each have one thread per source; a
+shared discovery pool is a possible future optimization, not implemented here.
+
+`PublishedState` is a `shared_ptr<const PublishedSnapshot>` containing a revision
+and the entire `ControllerSnapshot`. Revision zero is available synchronously
+before the runtime constructor returns; one complete publication follows each
+processed message, even if the message makes no observable change. A short
+publication mutex protects pointer swaps and acquisition, not playlist access,
+backend calls or snapshot construction. Readers retain old snapshots safely,
+including after the runtime is destroyed. Revisions are runtime-local and are
+not persisted. GUI consumers can acquire the latest state without waiting;
+`wait_for_change(previous, timeout)` is for blocking consumers/tests, not GUI
+threads. Intermediate revisions may be skipped by readers; publication is a
+latest-state interface, not a reliable event subscription. No notification or
+callback executes GUI code on the runtime thread. Qt marshalling/notification
+and high-frequency status sampling/coalescing remain future work.
+
+The runtime closes external ingress on destruction, requests stop, wakes idle
+execution, finishes any in-progress message and discards queued messages rather
+than draining them. Controller destruction runs on the execution thread after
+processing stops, shuts down discovery and detaches the player sink before
+stopping the backend. The destructor joins before returning. Initial controller
+construction/sink attachment occurs on the constructing thread; this contract
+assumes serialized player calls, not fixed thread affinity. An OBS/Qt backend
+with affinity requirements must marshal such operations appropriately. External
+producers/readers must cease using the runtime before destruction begins; keeping
+a published snapshot does not require keeping the runtime alive. As in v14,
+in-flight synchronous discovery may delay teardown.
+
+An unexpected dispatch/publication exception closes ingress, records an
+`exception_ptr` available through `failure()`, retains the last complete
+publication and tears down the controller. It does not masquerade as an ordinary
+media failure. `post()` returns false once ingress is closed, but true means only
+accepted for processing, not execution guaranteed. There is no automatic runtime
+restart. A failed runtime's last published state is historical; consumers must
+check the separate runtime fault. This path assumes backend destruction and sink
+detachment satisfy their non-throwing teardown obligations.
+
+Five new runtime contracts cover immutable coherent publication and old revision
+retention, concurrent producers/readers and source isolation, discovery waking an
+inactive controller, stop-aware idle shutdown, and unexpected execution failure.
+No test uses sleeps; blocking waits have deadlines to make failures diagnosable.

@@ -1,0 +1,206 @@
+#include "application/playback/controller_runtime.hpp"
+#include "adapters/discovery/worker.hpp"
+#include "support/mock_player.hpp"
+
+#include <iostream>
+#include <stdexcept>
+
+using namespace playlist;
+using namespace playlist::playback;
+using namespace std::chrono_literals;
+using playlist::playback::testing::MockPlayer;
+
+namespace {
+void check(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+std::unique_ptr<PlaybackController>
+make_controller(std::vector<Entry> entries = {},
+                std::unique_ptr<discovery::Discovery> worker = {}) {
+    return std::make_unique<PlaybackController>(
+        std::make_shared<const Playlist>(std::move(entries)), std::make_unique<MockPlayer>(),
+        PlayerOptions{}, std::nullopt, PlaybackPolicy{}, LifecyclePolicy{}, std::move(worker));
+}
+
+template <class Predicate> PublishedState await(ControllerRuntime& runtime, Predicate predicate) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    auto state = runtime.snapshot();
+    while (!predicate(state->state)) {
+        const auto remaining =
+            std::chrono::duration_cast<Milliseconds>(deadline - std::chrono::steady_clock::now());
+        check(remaining > 0ms, "Publication deadline exceeded");
+        auto next = runtime.wait_for_change(state, remaining);
+        check(static_cast<bool>(next), "Runtime stopped or publication timed out");
+        check(next->revision > state->revision, "Revisions strictly increase");
+        state = std::move(next);
+    }
+    return state;
+}
+
+void immutable_publication() {
+    // Contract: readers retain complete old revisions while edits and backend
+    // notifications produce coherent new revisions without reader-side mutation.
+    ControllerRuntime runtime(
+        make_controller({MediaItem{1, RemoteMedia{"https://example.invalid/a"}, {}}}));
+    const auto initial = runtime.snapshot();
+    check(initial->revision == 0, "Initial publication exists before runtime returns");
+    check(runtime.post(Start{}), "Start accepted");
+    auto playing = await(runtime, [](const auto& s) { return s.token.has_value(); });
+    check(runtime.post(EditCommand{InsertMedia{1, RemoteMedia{"https://example.invalid/b"}}}),
+          "Edit accepted");
+    auto edited = await(runtime, [](const auto& s) { return s.playlist->size() == 2; });
+    check(edited->state.order == std::vector<ItemId>{1, 2},
+          "Order and playlist published together");
+    check(edited->state.token == playing->state.token, "Edit retains decoder token");
+    check(initial->state.playlist->size() == 1 && !initial->state.token, "Old revision unchanged");
+    check(runtime.post(Stop{}), "Stop accepted");
+    auto stopped = await(runtime, [](const auto& s) { return s.session == SessionState::stopped; });
+    check(!stopped->state.token && playing->state.token, "Old token snapshot survives stop");
+}
+
+void concurrent_producers() {
+    // Contract: multiple producers can post without owning the controller;
+    // independent sources retain independent allocators and publications.
+    ControllerRuntime runtime(make_controller());
+    ControllerRuntime other(make_controller());
+    std::exception_ptr reader_error;
+    std::jthread reader([&] {
+        try {
+            auto current = runtime.snapshot();
+            while (true) {
+                const auto& state = current->state;
+                check(state.order.size() == state.playlist->size(),
+                      "Concurrent reader sees coherent size");
+                for (std::size_t i = 0; i < state.order.size(); ++i) {
+                    check(state.order[i] == state.playlist->at(i)->id,
+                          "Concurrent reader sees coherent order");
+                }
+                if (state.playlist->size() == 40)
+                    break;
+                current = runtime.wait_for_change(current, 5s);
+                check(static_cast<bool>(current), "Reader publication timed out");
+            }
+        } catch (...) {
+            reader_error = std::current_exception();
+        }
+    });
+    std::jthread a([&] {
+        for (int i = 0; i < 20; ++i)
+            (void)runtime.post(
+                EditCommand{InsertMedia{0, RemoteMedia{"https://example.invalid/a"}}});
+    });
+    std::jthread b([&] {
+        for (int i = 0; i < 20; ++i)
+            (void)runtime.post(
+                EditCommand{InsertMedia{0, RemoteMedia{"https://example.invalid/b"}}});
+    });
+    a.join();
+    b.join();
+    reader.join();
+    if (reader_error)
+        std::rethrow_exception(reader_error);
+    auto final = await(runtime, [](const auto& s) { return s.playlist->size() == 40; });
+    check(final->state.order.size() == 40 && final->state.identity_high_water_mark == 40,
+          "All edits committed coherently");
+    check(other.snapshot()->state.playlist->size() == 0, "Other source unchanged");
+}
+
+void discovery_wakes_runtime() {
+    // Contract: initial discovery happens without activation and wakes an idle
+    // executor; activation waits for outstanding scans, not for metadata.
+    auto worker =
+        discovery::make_worker([](const discovery::Request& request) -> discovery::Outcome {
+            if (std::holds_alternative<discovery::Scan>(request.operation)) {
+                return std::vector<std::filesystem::path>{"/music/a.mp3"};
+            }
+            Metadata metadata;
+            metadata.title = "Discovered title";
+            return metadata;
+        });
+    ControllerRuntime runtime(
+        make_controller({DirectoryEntry{1, "/music", {}}}, std::move(worker)));
+    auto discovered = await(runtime, [](const auto& s) {
+        return s.playlist->size() == 1 && s.pending_discovery.empty();
+    });
+    check(!discovered->state.source_active && !discovered->state.token,
+          "Discovery does not activate playback");
+    check(discovered->state.playlist->at(0)->metadata.title == "Discovered title",
+          "Probe woke executor");
+    check(runtime.post(SetSourceActive{true}), "Activation accepted");
+    await(runtime, [](const auto& s) { return s.token.has_value(); });
+}
+
+void idle_shutdown() {
+    // Contract: stop-aware waiting exits even when there are no queued messages.
+    auto controller = make_controller();
+    std::stop_source stop;
+    stop.request_stop();
+    controller->post(Start{});
+    check(!controller->wait_step(stop.get_token()), "Cancellation wins over queued command");
+    check(controller->step(), "Manual queue remains intact");
+    ControllerRuntime runtime(make_controller());
+    auto state = runtime.snapshot();
+    check(!runtime.wait_for_change(state, 0ms), "Unchanged idle state does not publish");
+}
+class ExceptionalPlayer final : public Player {
+  public:
+    explicit ExceptionalPlayer(bool& stopped) : stopped_(stopped) {
+    }
+    void set_event_sink(EventSink) override {
+    }
+    void load(LoadRequest) override {
+        throw std::runtime_error("Unexpected backend exception");
+    }
+    void pause() override {
+    }
+    void resume() override {
+    }
+    void stop() override {
+        stopped_ = true;
+    }
+    void seek(Milliseconds) override {
+    }
+    PlayerStatus status() const override {
+        return {};
+    }
+
+  private:
+    bool& stopped_;
+};
+
+void execution_failure() {
+    // Contract: an unexpected execution exception closes ingress, retains the
+    // last fully published revision and tears down the backend before join.
+    bool stopped = false;
+    {
+        ControllerRuntime runtime(std::make_unique<PlaybackController>(
+            std::make_shared<const Playlist>(
+                std::vector<Entry>{MediaItem{1, RemoteMedia{"https://example.invalid/a"}, {}}}),
+            std::make_unique<ExceptionalPlayer>(stopped)));
+        auto initial = runtime.snapshot();
+        check(runtime.post(Start{}), "Start accepted before exception");
+        check(!runtime.wait_for_change(initial, 5s), "Fault terminates publication wait");
+        check(static_cast<bool>(runtime.failure()), "Unexpected exception is observable");
+        check(!runtime.post(Start{}), "Fault closes ingress");
+        check(runtime.snapshot() == initial, "Last coherent publication retained");
+    }
+    check(stopped, "Backend stopped before runtime destruction returns");
+}
+} // namespace
+
+int main() {
+    try {
+        immutable_publication();
+        concurrent_producers();
+        discovery_wakes_runtime();
+        idle_shutdown();
+        execution_failure();
+        std::cout << "Five runtime contracts passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -1,0 +1,48 @@
+#pragma once
+
+#include "application/playback/playback_controller.hpp"
+
+#include <exception>
+#include <thread>
+
+namespace playlist::playback {
+
+struct PublishedSnapshot {
+    std::uint64_t revision;
+    ControllerSnapshot state;
+};
+using PublishedState = std::shared_ptr<const PublishedSnapshot>;
+
+// Owns one controller and its execution thread. Construction transfers exclusive
+// access to the controller; external callers must not retain/use its raw pointer.
+// Readers may retain immutable snapshots indefinitely. Stop external producers
+// before destroying the runtime. No callbacks are invoked on reader threads.
+class ControllerRuntime final {
+  public:
+    explicit ControllerRuntime(std::unique_ptr<PlaybackController> controller);
+    ~ControllerRuntime();
+    ControllerRuntime(const ControllerRuntime&) = delete;
+    ControllerRuntime& operator=(const ControllerRuntime&) = delete;
+
+    // False means execution has failed or shutdown has started, not that a
+    // previously accepted command is guaranteed to have executed.
+    [[nodiscard]] bool post(Command command);
+    [[nodiscard]] PublishedState snapshot() const;
+    // Wait for a different publication, or return empty on timeout/termination.
+    // Intended for non-GUI consumers and tests; GUI readers need not block.
+    [[nodiscard]] PublishedState wait_for_change(const PublishedState& previous,
+                                                 Milliseconds timeout) const;
+    [[nodiscard]] std::exception_ptr failure() const;
+
+  private:
+    void run(std::stop_token stop) noexcept;
+    std::unique_ptr<PlaybackController> controller_;
+    mutable std::mutex publication_mutex_;
+    mutable std::condition_variable publication_ready_;
+    PublishedState published_;
+    std::exception_ptr failure_;
+    bool closed_ = false;
+    std::jthread thread_;
+};
+
+} // namespace playlist::playback

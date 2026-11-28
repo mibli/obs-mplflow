@@ -58,8 +58,11 @@ PlaybackController::~PlaybackController() {
 }
 
 void PlaybackController::enqueue(Message message) {
-    std::lock_guard lock(ingress_mutex_);
-    ingress_.push_back(std::move(message));
+    {
+        std::lock_guard lock(ingress_mutex_);
+        ingress_.push_back(std::move(message));
+    }
+    ingress_ready_.notify_one();
 }
 
 void PlaybackController::post(Command command) {
@@ -71,6 +74,21 @@ bool PlaybackController::step() {
     {
         std::lock_guard lock(ingress_mutex_);
         if (ingress_.empty()) {
+            return false;
+        }
+        message.emplace(std::move(ingress_.front()));
+        ingress_.pop_front();
+    }
+    std::visit([this](const auto& value) { handle(value); }, *message);
+    return true;
+}
+
+bool PlaybackController::wait_step(std::stop_token stop) {
+    std::optional<Message> message;
+    {
+        std::unique_lock lock(ingress_mutex_);
+        if (!ingress_ready_.wait(lock, stop, [this] { return !ingress_.empty(); }) ||
+            stop.stop_requested()) {
             return false;
         }
         message.emplace(std::move(ingress_.front()));

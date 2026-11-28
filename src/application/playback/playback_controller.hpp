@@ -5,9 +5,11 @@
 #include "core/item_id_allocator.hpp"
 #include "core/playback_order.hpp"
 
+#include <condition_variable>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <stop_token>
 #include <unordered_set>
 
 namespace playlist::playback {
@@ -141,6 +143,8 @@ class PlaybackController final {
     void post(Command command);
     // Process at most one message, including any queued backend event.
     [[nodiscard]] bool step();
+    // Owner-thread blocking variant; cancellation takes precedence over queued work.
+    [[nodiscard]] bool wait_step(std::stop_token stop);
     [[nodiscard]] ControllerSnapshot snapshot() const;
 
   private:
@@ -202,6 +206,7 @@ class PlaybackController final {
     std::map<ItemId, std::uint64_t> pending_discovery_;
     std::map<ItemId, std::string> discovery_errors_;
     std::mutex ingress_mutex_;
+    std::condition_variable_any ingress_ready_;
     std::deque<Message> ingress_;
 };
 
