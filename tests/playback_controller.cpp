@@ -1,6 +1,7 @@
 #include "application/playback/playback_controller.hpp"
 #include "support/mock_player.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -128,23 +129,252 @@ void selection_and_transport() {
 }
 
 void failure_and_duplicate_terminal_events() {
-    // Contract: failure and failed-state notification are one outcome; stale errors cannot affect
-    // new attempts.
+    // Contract: one terminal error advances once; obsolete errors do not affect a fresh attempt.
     Fixture f;
     f.start();
     const auto token = f.player->request()->token;
     f.player->fail("Decoder error");
     f.drain();
-    check(f.controller.snapshot().session == SessionState::failed,
-          "Failure distinct from completion");
-    check(f.controller.snapshot().error == "Decoder error",
-          "Diagnostic survives duplicate failed event");
-    f.command(Select{2});
-    f.player->ready(10s, true);
+    auto state = f.controller.snapshot();
+    check(state.session == SessionState::active && state.current == 2,
+          "Failure advances exactly once despite duplicate terminal event");
+    check(state.failed_items.at(1) == "Decoder error", "Skipped occurrence retains diagnostic");
     f.player->deliver_delayed({token, PlaybackFailed{"Obsolete error"}});
     f.drain();
-    check(f.controller.snapshot().session == SessionState::active, "Obsolete failure ignored");
-    check(f.controller.snapshot().error.empty(), "New attempt clears old error");
+    check(f.controller.snapshot().current == 2, "Obsolete failure ignored");
+    f.player->fail("Second decoder error");
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.session == SessionState::failed && !state.token, "Exhausted session fails");
+    check(state.error == "Second decoder error", "Final diagnostic survives duplicate event");
+    f.command(Select{1});
+    f.player->ready(10s, true);
+    f.drain();
+    check(f.controller.snapshot().session == SessionState::active, "Manual retry permitted");
+    check(f.controller.snapshot().error.empty(), "New attempt clears terminal error");
+    f.player->finish();
+    f.drain();
+    check(!f.controller.snapshot().failed_items.contains(1), "Successful EOF clears item failure");
+}
+
+void shuffle_policy_and_live_edits() {
+    // Contract: shuffle changes traversal, not configuration; active attempt and history survive
+    // mode changes and insertion. No test depends on a particular random permutation.
+    Fixture f;
+    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.command(EditCommand{InsertMedia{3, LocalFile{"/music/d.mp3"}}});
+    f.command(SetPlaybackPolicy{PlaybackPolicy{true, false, std::nullopt}});
+    f.start();
+    const auto original = f.controller.snapshot();
+    auto sorted = original.order;
+    std::sort(sorted.begin(), sorted.end());
+    check(sorted == std::vector<ItemId>{1, 2, 3, 4}, "Shuffle is a complete permutation");
+    check(original.playlist->at(0)->id == 1, "Configuration unaffected by shuffle");
+    f.player->finish();
+    f.drain();
+    const auto before = f.controller.snapshot();
+    f.command(EditCommand{InsertMedia{0, LocalFile{"/music/e.mp3"}}});
+    auto after = f.controller.snapshot();
+    check(after.order[0] == before.order[0] && after.order[1] == before.order[1],
+          "Insertion retains committed prefix");
+    check(after.token == before.token, "Insertion does not reload decoder");
+    f.command(SetPlaybackPolicy{PlaybackPolicy{false, false, std::nullopt}});
+    after = f.controller.snapshot();
+    std::vector<ItemId> expected{before.order[0], before.order[1]};
+    for (auto id : {5u, 1u, 2u, 3u, 4u}) {
+        if (id != expected[0] && id != expected[1]) {
+            expected.push_back(id);
+        }
+    }
+    check(after.order == expected, "Disabling shuffle restores pending configured order");
+    check(after.token == before.token, "Mode change leaves current attempt untouched");
+    f.command(SetPlaybackPolicy{PlaybackPolicy{true, false, 0}});
+    after = f.controller.snapshot();
+    check(!after.policy.shuffle && !after.policy_error.empty() && after.order == expected,
+          "Invalid limit rejects entire policy change");
+}
+
+void loop_and_completion_limit() {
+    // Contract: looping creates a new traversal, not a new counted session. Natural EOFs count;
+    // a finite limit wins over looping and duplicate callbacks cannot increment it twice.
+    Fixture f;
+    f.command(SetPlaybackPolicy{PlaybackPolicy{false, true, 3}});
+    f.start();
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().current == 2, "Second item selected");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    auto state = f.controller.snapshot();
+    check(state.current == 1 && state.completed_items == 2, "Loop preserves completion count");
+    const auto token = *state.token;
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.player->deliver_delayed({token, StateChanged{PlayerStatus{PlayerState::ended}}});
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.session == SessionState::completed && state.completed_items == 3 && !state.token,
+          "Limit completes session despite loop; duplicate EOF ignored");
+    f.command(Start{});
+    check(f.controller.snapshot().completed_items == 0, "New session resets counter");
+}
+
+void shuffled_limit_and_manual_navigation() {
+    // Contract: a limit counts naturally completed attempts, not load/skip events;
+    // a shuffled intro can complete after two distinct tracks without altering membership.
+    Fixture f;
+    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.command(EditCommand{InsertMedia{3, LocalFile{"/music/d.mp3"}}});
+    f.command(SetPlaybackPolicy{PlaybackPolicy{true, false, 2}});
+    f.start();
+    const auto skipped = f.controller.snapshot().current;
+    f.command(Next{});
+    check(f.controller.snapshot().completed_items == 0, "Manual skip does not count");
+    const auto first = f.controller.snapshot().current;
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    const auto second = f.controller.snapshot().current;
+    check(first != second && first != skipped && second != skipped, "Distinct traversal items");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    const auto state = f.controller.snapshot();
+    check(state.session == SessionState::completed && state.completed_items == 2,
+          "Two successful EOFs end session");
+    check(state.playlist->size() == 4 && state.order.size() == 4,
+          "Limit does not truncate configured playlist or permutation");
+    f.command(Select{*first});
+    check(f.controller.snapshot().completed_items == 0, "Manual selection starts new session");
+}
+
+void failure_exhaustion_with_loop_and_refresh() {
+    // Contract: failure recovery is bounded by the candidate set at the first failure;
+    // readiness does not reset it and new discoveries cannot extend it indefinitely.
+    Fixture f;
+    f.command(SetPlaybackPolicy{PlaybackPolicy{true, true, std::nullopt}});
+    f.start();
+    const auto first = *f.controller.snapshot().current;
+    f.player->fail("First failed");
+    f.drain();
+    const auto second = *f.controller.snapshot().current;
+    check(second != first, "Distinct candidate selected");
+    f.command(EditCommand{InsertDirectory{2, "/music/ambient"}});
+    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/new.mp3"}}});
+    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/newer.mp3"}}});
+    f.player->ready(10s, true);
+    f.player->fail("Second failed after readiness");
+    f.drain();
+    auto state = f.controller.snapshot();
+    check(state.session == SessionState::failed && !state.token && state.completed_items == 0,
+          "All original candidates exhausted despite loop and addition");
+    check(state.failed_items.size() == 2 && !state.failed_items.contains(4) &&
+              !state.failed_items.contains(5),
+          "No attempt on newly added item during bounded recovery");
+    f.command(EditCommand{RemoveEntry{first}});
+    check(!f.controller.snapshot().failed_items.contains(first), "Removed failure record pruned");
+    f.command(Select{5});
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().session == SessionState::active, "Manual recovery resumes loop");
+}
+
+void recovery_wraps_once_and_eof_resets_episode() {
+    // Contract: a successful EOF resets failure recovery; loop can try an earlier item once,
+    // but terminal failures after that exhaust the frozen candidate set without retries.
+    Fixture f;
+    f.command(SetPlaybackPolicy{PlaybackPolicy{false, true, std::nullopt}});
+    f.start();
+    f.player->finish();
+    f.drain();
+    f.player->fail("B failed");
+    f.drain();
+    check(f.controller.snapshot().current == 1, "Recovery wraps to earlier eligible item");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().current == 2, "Successful EOF allows a new cycle attempt");
+    f.player->fail("B failed again");
+    f.drain();
+    f.player->fail("A failed");
+    f.drain();
+    const auto state = f.controller.snapshot();
+    check(state.session == SessionState::failed && state.completed_items == 2,
+          "Consecutive failures exhaust candidates despite earlier successes");
+}
+
+void live_limit_and_failure_accounting() {
+    // Contract: lowering a limit does not interrupt playback; failed items do not consume it.
+    Fixture f;
+    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.start();
+    f.player->fail("A failed");
+    f.drain();
+    check(f.controller.snapshot().completed_items == 0, "Failure is not completion");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    const auto token = f.controller.snapshot().token;
+    f.command(SetPlaybackPolicy{PlaybackPolicy{false, true, 1}});
+    check(f.controller.snapshot().token == token, "Limit update does not interrupt current track");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().session == SessionState::completed &&
+              f.controller.snapshot().completed_items == 2,
+          "Updated limit is applied at next natural boundary");
+}
+
+void terminal_outcomes_after_mixed_results() {
+    // Contract: a natural final EOF completes even after a skipped failure; a final
+    // failure without another candidate never masquerades as natural completion.
+    Fixture recovered;
+    recovered.start();
+    recovered.player->fail("First failed");
+    recovered.drain();
+    recovered.player->ready(10s, true);
+    recovered.player->finish();
+    recovered.drain();
+    auto state = recovered.controller.snapshot();
+    check(state.session == SessionState::completed && state.completed_items == 1,
+          "Final EOF completes after earlier failure");
+    check(state.failed_items.contains(1), "Earlier failure remains visible");
+
+    Fixture failed;
+    failed.start();
+    failed.player->finish();
+    failed.drain();
+    failed.player->fail("Last failed");
+    failed.drain();
+    state = failed.controller.snapshot();
+    check(state.session == SessionState::failed && state.completed_items == 1,
+          "Terminal failure cannot trigger natural-completion automation");
+}
+
+void manual_retry_and_removed_candidates() {
+    // Contract: explicit retry resets only the failure episode during an active session;
+    // deleting a candidate removes it from recovery and never reuses its identity.
+    Fixture f;
+    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.command(SetPlaybackPolicy{PlaybackPolicy{false, true, std::nullopt}});
+    f.start();
+    f.player->fail("A failed");
+    f.drain();
+    const auto old_token = *f.controller.snapshot().token;
+    f.command(Select{1});
+    check(f.controller.snapshot().current == 1 && f.controller.snapshot().token != old_token,
+          "Explicit retry receives fresh attempt");
+    f.player->fail("A failed again");
+    f.drain();
+    check(f.controller.snapshot().current == 2, "Retry resets candidate set");
+    f.command(EditCommand{RemoveEntry{3}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/d.mp3"}}});
+    f.player->fail("B failed");
+    f.drain();
+    check(f.controller.snapshot().session == SessionState::failed,
+          "Removed candidate is not replaced in bounded recovery by new identity");
 }
 
 void empty_and_isolation() {
@@ -282,6 +512,16 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"Shuffle policy and live edits preserve history", shuffle_policy_and_live_edits},
+        {"Loop and completion limit compose", loop_and_completion_limit},
+        {"Shuffled limit and manual navigation", shuffled_limit_and_manual_navigation},
+        {"Loop failure exhaustion is bounded across refresh",
+         failure_exhaustion_with_loop_and_refresh},
+        {"Recovery wrap and successful EOF reset", recovery_wraps_once_and_eof_resets_episode},
+        {"Live limit and failure accounting", live_limit_and_failure_accounting},
+        {"Mixed outcomes distinguish final EOF from final failure",
+         terminal_outcomes_after_mixed_results},
+        {"Manual retry and removed candidates", manual_retry_and_removed_candidates},
         {"Edits preserve active playback and reconcile pending order",
          edits_preserve_active_attempt},
         {"Replacement and metadata respect occurrence identity", replacement_and_metadata},

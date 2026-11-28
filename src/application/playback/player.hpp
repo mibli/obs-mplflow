@@ -61,6 +61,8 @@ using EventSink = std::function<void(PlayerEvent)>;
 // Each event carries the token of the load that produced it, even after stop
 // or replacement. The controller discards obsolete events. StateChanged with
 // ended denotes natural EOF only; a manual stop must never emit ended.
+// PlaybackFailed is the diagnostic terminal event. If the backend also emits a
+// failed StateChanged, deliver the diagnostic first; either alone is terminal.
 // Positions and durations are media timeline values, not wall-clock time.
 // The backend owns any synchronization needed to implement its own operations.
 class Player {

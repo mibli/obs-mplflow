@@ -5,11 +5,23 @@
 #include "core/playback_order.hpp"
 
 #include <deque>
+#include <map>
 #include <mutex>
+#include <unordered_set>
 
 namespace playlist::playback {
 
 enum class SessionState { idle, active, stopped, completed, failed };
+// Session policies are independent of decoder configuration.
+struct PlaybackPolicy {
+    bool shuffle = false;
+    bool loop = false;
+    // Number of natural EOFs per session. nullopt is unlimited; zero is invalid.
+    std::optional<std::size_t> item_limit;
+};
+struct SetPlaybackPolicy {
+    PlaybackPolicy policy;
+};
 struct Start {};
 struct Stop {};
 struct Next {};
@@ -59,7 +71,8 @@ struct UpdateMetadata {
 using EditCommand =
     std::variant<InsertMedia, InsertDirectory, RemoveEntry, MoveEntry, ConfigureMedia,
                  ConfigureDirectory, RefreshDirectory, UpdateMetadata>;
-using Command = std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand>;
+using Command = std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
+                             SetPlaybackPolicy>;
 
 struct ControllerSnapshot {
     Snapshot playlist;
@@ -71,6 +84,11 @@ struct ControllerSnapshot {
     std::string error;
     std::string edit_error;
     ItemId identity_high_water_mark;
+    PlaybackPolicy policy;
+    std::size_t completed_items;
+    // Last observed failure for surviving occurrences; not an availability guarantee.
+    std::map<ItemId, std::string> failed_items;
+    std::string policy_error;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -80,7 +98,8 @@ class PlaybackController final {
   public:
     PlaybackController(Snapshot playlist, std::unique_ptr<Player> player,
                        PlayerOptions options = {},
-                       std::optional<ItemId> restored_high_water_mark = std::nullopt);
+                       std::optional<ItemId> restored_high_water_mark = std::nullopt,
+                       PlaybackPolicy policy = {});
     ~PlaybackController();
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
@@ -101,10 +120,17 @@ class PlaybackController final {
     void stop(SessionState state);
     void advance(bool natural);
     void fail(std::string error);
+    void handle_failure(std::string error);
+    void complete();
+    void begin_manual_navigation();
+    void reset_session();
+    void set_policy(PlaybackPolicy policy);
+    [[nodiscard]] std::optional<ItemId> next_failure_candidate();
 
     Snapshot playlist_;
     std::unique_ptr<Player> player_;
     PlayerOptions options_;
+    PlaybackPolicy policy_;
     PlaybackOrder order_;
     ItemIdAllocator allocator_;
     std::vector<ItemId> ids_;
@@ -114,6 +140,12 @@ class PlaybackController final {
     PlayerStatus status_;
     std::string error_;
     std::string edit_error_;
+    std::string policy_error_;
+    std::size_t completed_items_ = 0;
+    std::map<ItemId, std::string> failed_items_;
+    // Frozen candidate set for one consecutive failure episode. New discoveries
+    // cannot extend it; successful EOF or manual navigation resets it.
+    std::optional<std::unordered_set<ItemId>> failure_candidates_;
     std::mutex ingress_mutex_;
     std::deque<Message> ingress_;
 };

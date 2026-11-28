@@ -12,10 +12,15 @@ namespace playlist::playback {
 
 PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player> player,
                                        PlayerOptions options,
-                                       std::optional<ItemId> restored_high_water_mark)
-    : playlist_(std::move(playlist)), player_(std::move(player)), options_(options) {
+                                       std::optional<ItemId> restored_high_water_mark,
+                                       PlaybackPolicy policy)
+    : playlist_(std::move(playlist)), player_(std::move(player)), options_(options),
+      policy_(policy) {
     if (!playlist_ || !player_ || options_.speed_percent == 0) {
         throw std::invalid_argument("Controller requires playlist, player and nonzero speed");
+    }
+    if (policy_.item_limit == 0) {
+        throw std::invalid_argument("Playback item limit must be positive");
     }
     ItemId maximum = 0;
     for (const auto& entry : playlist_->entries()) {
@@ -29,7 +34,7 @@ PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player
         throw std::invalid_argument("Restored identity high-water mark is below existing IDs");
     }
     allocator_ = ItemIdAllocator(restored_high_water_mark.value_or(maximum));
-    order_.reset(ids_);
+    order_.reset(ids_, policy_.shuffle);
     player_->set_event_sink([this](PlayerEvent event) { enqueue(std::move(event)); });
 }
 
@@ -62,9 +67,11 @@ bool PlaybackController::step() {
 }
 
 ControllerSnapshot PlaybackController::snapshot() const {
-    return {playlist_, order_.sequence(), order_.current(),
-            token_,    session_,          status_,
-            error_,    edit_error_,       allocator_.high_water_mark()};
+    return {playlist_,    order_.sequence(), order_.current(),
+            token_,       session_,          status_,
+            error_,       edit_error_,       allocator_.high_water_mark(),
+            policy_,      completed_items_,  failed_items_,
+            policy_error_};
 }
 
 void PlaybackController::replace_playlist(Playlist playlist) {
@@ -83,6 +90,12 @@ void PlaybackController::replace_playlist(Playlist playlist) {
     playlist_ = std::move(next);
     ids_ = std::move(ids);
     order_ = std::move(order);
+    // Only the last result for surviving occurrences is retained.
+    std::erase_if(failed_items_,
+                  [this](const auto& entry) { return !playlist_->index_of(entry.first); });
+    if (failure_candidates_) {
+        std::erase_if(*failure_candidates_, [this](ItemId id) { return !playlist_->index_of(id); });
+    }
     if (ids_.empty() && session_ == SessionState::active) {
         stop(SessionState::stopped);
     }
@@ -148,6 +161,7 @@ void PlaybackController::load(ItemId id) {
 void PlaybackController::stop(SessionState state) {
     // Invalidate before calling the backend: stop may synchronously emit events.
     token_.reset();
+    failure_candidates_.reset();
     session_ = state;
     status_ = {};
     status_.state = PlayerState::stopped;
@@ -155,19 +169,123 @@ void PlaybackController::stop(SessionState state) {
     player_->stop();
 }
 
+void PlaybackController::reset_session() {
+    completed_items_ = 0;
+    failure_candidates_.reset();
+}
+
+void PlaybackController::begin_manual_navigation() {
+    // An explicit successful navigation is a new failure-recovery boundary.
+    if (session_ != SessionState::active) {
+        reset_session();
+    } else {
+        failure_candidates_.reset();
+    }
+}
+
+void PlaybackController::set_policy(PlaybackPolicy policy) {
+    if (policy.item_limit == 0) {
+        policy_error_ = "Playback item limit must be positive";
+        return;
+    }
+    if (policy.shuffle != policy_.shuffle) {
+        auto order = order_;
+        order.set_shuffle(policy.shuffle);
+        order_ = std::move(order);
+    }
+    policy_ = policy;
+    policy_error_.clear();
+}
+
+void PlaybackController::complete() {
+    token_.reset();
+    failure_candidates_.reset();
+    session_ = SessionState::completed;
+    status_.seekable = false;
+}
+
 void PlaybackController::advance(bool natural) {
-    if (const auto id = order_.next()) {
+    if (natural) {
+        // Readiness alone is not success: a decoder may fail just after opening.
+        if (const auto id = order_.current()) {
+            failed_items_.erase(*id);
+        }
+        failure_candidates_.reset();
+        if (completed_items_ != std::numeric_limits<std::size_t>::max()) {
+            ++completed_items_;
+        }
+        if (policy_.item_limit && completed_items_ >= *policy_.item_limit) {
+            complete();
+            return;
+        }
+    }
+    auto id = order_.next();
+    if (!id && policy_.loop && !ids_.empty()) {
+        // A loop starts a fresh traversal, not a fresh counted session.
+        order_.reset(ids_, policy_.shuffle);
+        id = order_.next();
+    }
+    if (id) {
         load(*id);
     } else if (natural) {
-        token_.reset();
-        session_ = SessionState::completed;
+        complete();
     } else {
         stop(SessionState::stopped);
     }
 }
 
+std::optional<ItemId> PlaybackController::next_failure_candidate() {
+    if (failure_candidates_->empty()) {
+        return std::nullopt;
+    }
+    // Inspect the sequence without committing excluded identities as history.
+    // select() promotes an eligible pending item to the committed frontier.
+    const auto find_next = [this]() -> std::optional<ItemId> {
+        const auto current = order_.current();
+        const auto start = current ? order_.position_of(*current).value() + 1 : 0;
+        const auto& sequence = order_.sequence();
+        for (auto i = start; i < sequence.size(); ++i) {
+            const auto id = sequence[i];
+            if (failure_candidates_->contains(id) && order_.select(id)) {
+                return id;
+            }
+        }
+        return std::nullopt;
+    };
+    if (const auto next = find_next()) {
+        return next;
+    }
+    if (policy_.loop) {
+        order_.reset(ids_, policy_.shuffle);
+        return find_next();
+    }
+    return std::nullopt;
+}
+
+void PlaybackController::handle_failure(std::string error) {
+    const auto current = order_.current();
+    if (current && playlist_->index_of(*current)) {
+        failed_items_.insert_or_assign(*current, error);
+    }
+    if (!failure_candidates_) {
+        failure_candidates_.emplace(ids_.begin(), ids_.end());
+    }
+    if (current) {
+        failure_candidates_->erase(*current);
+    }
+    // Retire the token before advancing; a backend may send both an error
+    // diagnostic and a terminal StateChanged for the same attempt.
+    token_.reset();
+    if (const auto next = next_failure_candidate()) {
+        load(*next);
+    } else {
+        fail(std::move(error));
+    }
+}
+
 void PlaybackController::fail(std::string error) {
     token_.reset();
+    failure_candidates_.reset();
     session_ = SessionState::failed;
     status_.state = PlayerState::failed;
     status_.seekable = false;
@@ -181,11 +299,14 @@ void PlaybackController::handle(const Command& command) {
             using T = std::decay_t<decltype(action)>;
             if constexpr (std::is_same_v<T, EditCommand>) {
                 handle_edit(action);
+            } else if constexpr (std::is_same_v<T, SetPlaybackPolicy>) {
+                set_policy(action.policy);
             } else if constexpr (std::is_same_v<T, Start>) {
                 if (session_ == SessionState::active) {
                     return;
                 }
-                order_.reset(ids_);
+                reset_session();
+                order_.reset(ids_, policy_.shuffle);
                 if (const auto id = order_.next()) {
                     load(*id);
                 } else {
@@ -194,13 +315,16 @@ void PlaybackController::handle(const Command& command) {
             } else if constexpr (std::is_same_v<T, Stop>) {
                 stop(SessionState::stopped);
             } else if constexpr (std::is_same_v<T, Next>) {
+                begin_manual_navigation();
                 advance(false);
             } else if constexpr (std::is_same_v<T, Previous>) {
                 if (const auto id = order_.previous()) {
+                    begin_manual_navigation();
                     load(*id);
                 }
             } else if constexpr (std::is_same_v<T, Select>) {
                 if (order_.select(action.id)) {
+                    begin_manual_navigation();
                     load(action.id);
                 }
             } else if constexpr (std::is_same_v<T, Pause>) {
@@ -231,18 +355,18 @@ void PlaybackController::handle(const PlayerEvent& event) {
             advance(true);
             break;
         case PlayerState::failed:
-            fail("Playback failed");
+            handle_failure("Playback failed");
             break;
         case PlayerState::stopped:
             token_.reset();
+            failure_candidates_.reset();
             session_ = SessionState::stopped;
             break;
         default:
             break;
         }
     } else if (const auto* failure = std::get_if<PlaybackFailed>(&event.data)) {
-        // First increment: fail closed; skipping failed candidates comes with policy work.
-        fail(failure->message);
+        handle_failure(failure->message);
     } else if (const auto* discovered = std::get_if<MetadataDiscovered>(&event.data)) {
         const auto id = order_.current();
         const auto index = id ? playlist_->index_of(*id) : std::nullopt;
