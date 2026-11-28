@@ -107,7 +107,17 @@ Playlist configure_directory(const Playlist& playlist, ItemId entry_id, ItemId r
         return playlist;
     }
     require_fresh_id(playlist, replacement_id);
-    *directory = DirectoryEntry{replacement_id, std::move(path), {}};
+    *directory = DirectoryEntry{replacement_id, std::move(path), {}, directory->recursive};
+    return Playlist(std::move(entries));
+}
+
+Playlist set_directory_recursive(const Playlist& playlist, ItemId directory_id, bool recursive) {
+    auto entries = playlist.entries();
+    auto* directory = std::get_if<DirectoryEntry>(&entries[entry_index(entries, directory_id)]);
+    if (!directory) {
+        throw std::invalid_argument("Expected a directory entry");
+    }
+    directory->recursive = recursive;
     return Playlist(std::move(entries));
 }
 

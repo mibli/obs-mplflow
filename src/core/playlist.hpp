@@ -30,6 +30,7 @@ struct DirectoryEntry {
     ItemId id;
     std::filesystem::path path;
     std::vector<MediaItem> children;
+    bool recursive = false;
 };
 using Entry = std::variant<MediaItem, DirectoryEntry>;
 

@@ -340,3 +340,91 @@ old-revision retention. All eleven dependency-free CTest targets pass. Qt and
 FFmpeg are unchanged and were not rebuilt here. The real OBS reporting cadence,
 GUI seek wiring, completion notification delivery, and explicitly classified live
 media durations remain future integration work.
+
+## v17: Directory refresh policies and playback-boundary reconciliation
+
+`RefreshPolicy{.on_track_change = true}` enables automatic directory refresh;
+manual-only refresh is the default. It is an application policy, independent of
+visibility, shuffle/loop, and decoder options. The controller accepts the policy
+on construction or via `SetRefreshPolicy`. Initial scans still run immediately
+when the source is restored/created, even when automatic refresh is disabled.
+Manual scans and explicit resolved edits also work independently of the policy.
+
+- When loading a track (or enabling the policy during an active attempt), the
+  controller requests one automatic scan per configured directory that has no
+  pending request or staged result. Scans are prefetched during playback, never
+  awaited at EOF; the existing discovery worker and generation checks are reused.
+  No periodic timer, filesystem watcher, additional thread, or retry queue.
+- Successful automatic scan results received during an active session are staged
+  by directory identity. The playlist, traversal, active playback token, timing
+  inputs and metadata remain unchanged until a playback boundary. The snapshot
+  exposes `staged_directory_refreshes` (directory IDs) separately from pending
+  I/O, and includes the current `refresh_policy`. An automatic failure publishes
+  its diagnostic immediately and retains cached children.
+- Natural forward advancement and manual navigation commit ready scans before
+  choosing the next item; invalid navigation requests do not flush staging. A
+  valid target can disappear during reconciliation, in which case it must not be
+  loaded. All ready directories are folded into one playlist revision and one
+  traversal reconciliation, preserving the committed prefix and reshuffling only
+  eligible pending items as required by PlaybackOrder. Probes for new children
+  are scheduled after commit. Staging is also flushed at stop, completion or
+  terminal failure, when it can no longer influence that session. Successful
+  scans arriving while inactive are applied immediately, without starting playback.
+- No playback gap is introduced intentionally. A late scan is not resubmitted at
+  every boundary: the next track uses the last committed membership and the
+  result can be used at a later boundary. If the last EOF occurs before the scan
+  returns, the session completes rather than waiting for more candidates; the
+  result is useful for the next session. Even a fast prefetch is not a guarantee
+  of detecting filesystem changes occurring later in that track. A strict
+  scan-at-EOF/wait-for-fresh-results mode is not implemented.
+- The natural completion budget takes precedence over refreshed membership. A
+  successful empty staged scan at natural EOF still produces natural completion
+  (unless another eligible item exists), rather than changing the outcome to a
+  manual stop. Explicit immediate edits that empty an active playlist retain the
+  existing stop semantics. There is no automatic restart on discovery alone.
+- Automatic failure advancement does not commit staged scans or schedule new
+  automatic scans while a consecutive failure episode is active. The frozen
+  failure candidate set remains authoritative; explicit edits still reconcile
+  and prune it as before, and new identities cannot extend it. Successful EOF,
+  explicit navigation or session termination ends that recovery episode.
+- A manual scan supersedes a staged result and any pending generation for the
+  same directory. An explicit resolved refresh retires outstanding work before
+  committing its revision, including when that edit stops an emptied playlist.
+  Removing or replacing a directory retires its work. Disabling automatic
+  refresh cancels only automatic generations and discards staged results;
+  independent manual and initial requests remain valid. If cancelling a scan
+  releases a pending automatic activation, the activation conditions are
+  reevaluated. In-flight synchronous I/O remains non-interruptible as before.
+- `DirectoryEntry::recursive` is now configured per directory (default false).
+  `InsertDirectory` accepts the same flag, a path replacement preserves the
+  directory's scan option while assigning a new identity, and changing recursion
+  preserves identity/cached children until a successful scan. An explicit
+  `RequestDirectoryScan{id, true/false}` now updates the configured recursion
+  option and requests an immediate scan. `RequestDirectoryScan{id}` uses the
+  existing option, rather than silently reverting to shallow discovery. Initial,
+  manual and automatic scans all use the configured option. The future serializer
+  must persist it together with the source refresh policy.
+
+Nine additional deterministic discovery integration contracts cover staged
+reconciliation, late scans and completion, manual supersession, empty boundary
+and failure exhaustion, cancellation and directory removal, batched shuffle,
+activation release, failed scans and completion limits, and manual navigation.
+The existing manual discovery fixture also verifies recursion persistence.
+Qt preview and FFmpeg integration are unchanged and were not rebuilt here.
+
+### Deferred user-facing documentation and distribution
+
+- Create a user-facing guide (not merely the developer README) with installation,
+  quick-start/how-to examples, source configuration, directory refresh and
+  recursive discovery, playback/visibility/restart/streaming policies, error
+  diagnostics, seeking, and practical scene/countdown automation examples.
+- Explain timing semantics and how to obtain a reliable remaining-session
+  estimate: known finite durations, initialized traversal, sufficient available
+  items, a finite completion limit or non-looping playlist, and predictable future
+  cycles. Explain unknown/unbounded/unavailable values, speed, seek/pause,
+  buffering exclusions, refresh/edits/failures, future shuffled prefixes, and
+  why zero remaining time must never substitute for a natural completion event.
+- Prepare Arch Linux AUR packaging (PKGBUILD, dependency/build/install layout,
+  OBS compatibility, source release/checksums and packaging validation on Arch).
+  Resolve project licensing, naming, release strategy and optional FFmpeg
+  dependency handling before publishing the package. AUR publication is deferred.

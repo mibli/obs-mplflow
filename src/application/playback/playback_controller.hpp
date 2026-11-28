@@ -23,6 +23,12 @@ struct PlaybackPolicy {
     // Number of natural EOFs per session. nullopt is unlimited; zero is invalid.
     std::optional<std::size_t> item_limit;
 };
+struct RefreshPolicy {
+    bool on_track_change = false;
+};
+struct SetRefreshPolicy {
+    RefreshPolicy policy;
+};
 struct SetPlaybackPolicy {
     PlaybackPolicy policy;
 };
@@ -63,6 +69,7 @@ struct InsertMedia {
 struct InsertDirectory {
     std::size_t position;
     std::filesystem::path path;
+    bool recursive = false;
 };
 struct RemoveEntry {
     ItemId id;
@@ -86,7 +93,8 @@ struct RefreshDirectory {
 };
 struct RequestDirectoryScan {
     ItemId id;
-    bool recursive = false;
+    // Omitted: reuse configured recursion. Supplied: update configuration and scan.
+    std::optional<bool> recursive;
 };
 struct RequestMetadataProbe {
     ItemId id;
@@ -98,9 +106,10 @@ struct UpdateMetadata {
 using EditCommand =
     std::variant<InsertMedia, InsertDirectory, RemoveEntry, MoveEntry, ConfigureMedia,
                  ConfigureDirectory, RefreshDirectory, UpdateMetadata>;
-using Command = std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
-                             SetPlaybackPolicy, SetLifecyclePolicy, SetSourceActive,
-                             SetStreamingEstablished, RequestDirectoryScan, RequestMetadataProbe>;
+using Command =
+    std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
+                 SetPlaybackPolicy, SetLifecyclePolicy, SetSourceActive, SetStreamingEstablished,
+                 RequestDirectoryScan, RequestMetadataProbe, SetRefreshPolicy>;
 
 struct ControllerSnapshot {
     Snapshot playlist;
@@ -126,6 +135,8 @@ struct ControllerSnapshot {
     std::map<ItemId, std::uint64_t> pending_discovery;
     std::map<ItemId, std::string> discovery_errors;
     PlaybackTiming timing;
+    RefreshPolicy refresh_policy;
+    std::vector<ItemId> staged_directory_refreshes;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -137,7 +148,8 @@ class PlaybackController final {
                        PlayerOptions options = {},
                        std::optional<ItemId> restored_high_water_mark = std::nullopt,
                        PlaybackPolicy policy = {}, LifecyclePolicy lifecycle = {},
-                       std::unique_ptr<discovery::Discovery> discovery = {});
+                       std::unique_ptr<discovery::Discovery> discovery = {},
+                       RefreshPolicy refresh_policy = {});
     ~PlaybackController();
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
@@ -157,12 +169,17 @@ class PlaybackController final {
     void handle(const PlayerEvent& event);
     void handle(const discovery::Result& result);
     void sync_discovery(const Playlist* previous);
-    void request_scan(ItemId id, bool recursive);
+    void request_scan(const DirectoryEntry& directory, bool automatic = false);
+    void request_manual_scan(const RequestDirectoryScan& request);
+    void schedule_boundary_scans();
+    void commit_boundary_scans(bool defer_empty_stop = false);
+    void set_refresh_policy(RefreshPolicy policy);
     void request_probe(ItemId id);
-    void submit_discovery(ItemId id, std::variant<discovery::Scan, discovery::Probe> operation);
+    void submit_discovery(ItemId id, std::variant<discovery::Scan, discovery::Probe> operation,
+                          bool automatic = false);
     void cancel_discovery(ItemId id);
     void handle_edit(const EditCommand& command);
-    void replace_playlist(Playlist playlist);
+    void replace_playlist(Playlist playlist, bool defer_empty_stop = false);
     void load(ItemId id);
     void stop(SessionState state);
     void advance(bool natural);
@@ -184,6 +201,7 @@ class PlaybackController final {
     PlayerOptions options_;
     PlaybackPolicy policy_;
     LifecyclePolicy lifecycle_;
+    RefreshPolicy refresh_policy_;
     bool source_active_ = false;
     bool streaming_established_ = false;
     bool activation_pending_ = false;
@@ -210,6 +228,9 @@ class PlaybackController final {
     std::uint64_t discovery_generation_ = 0;
     std::map<ItemId, std::uint64_t> pending_discovery_;
     std::map<ItemId, std::string> discovery_errors_;
+    // Automatic scans are prefetched during playback and committed at a boundary.
+    std::unordered_set<ItemId> automatic_scans_;
+    std::map<ItemId, std::vector<std::filesystem::path>> staged_scans_;
     std::mutex ingress_mutex_;
     std::condition_variable_any ingress_ready_;
     std::deque<Message> ingress_;

@@ -1,12 +1,14 @@
 #include "adapters/discovery/worker.hpp"
 #include "application/playback/playback_controller.hpp"
 #include "support/mock_player.hpp"
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
+#include <unordered_set>
 
 using namespace playlist;
 using namespace playlist::playback;
@@ -55,6 +57,22 @@ struct Fixture {
           controller(std::make_shared<const Playlist>(std::move(entries)), std::move(backend), {},
                      {}, {}, {}, std::move(work)) {
     }
+    Request latest_scan(ItemId id) const {
+        const auto& requests = discovery->requests;
+        const auto it =
+            std::find_if(requests.rbegin(), requests.rend(), [id](const Request& request) {
+                return request.id == id && std::holds_alternative<Scan>(request.operation);
+            });
+        if (it == requests.rend())
+            throw std::runtime_error("Expected a directory scan");
+        return *it;
+    }
+    std::size_t scan_count(ItemId id) const {
+        return static_cast<std::size_t>(std::count_if(
+            discovery->requests.begin(), discovery->requests.end(), [id](const Request& request) {
+                return request.id == id && std::holds_alternative<Scan>(request.operation);
+            }));
+    }
     void drain() {
         for (int i = 0; i < 100; ++i)
             if (!controller.step())
@@ -91,6 +109,8 @@ void scans_and_metadata() {
     check(f.controller.snapshot().playlist->at(0)->metadata.title == "Discovered",
           "Probe published");
     f.command(RequestDirectoryScan{1});
+    check(std::get<Scan>(f.latest_scan(1).operation).recursive,
+          "Manual refresh reuses configured recursion");
     f.deliver(f.discovery->requests.back(), Failure{"Unavailable"});
     check(f.controller.snapshot().discovery_errors.at(1) == "Unavailable",
           "Scan diagnostic retained");
@@ -148,6 +168,306 @@ void activation_waits_and_probe_merges() {
     check(metadata.title == "Playback title" && metadata.license == "CC0",
           "Probe fills missing tags");
 }
+using Paths = std::vector<std::filesystem::path>;
+
+void boundary_reconciliation() {
+    // Contract: automatic refresh stages results without touching active traversal;
+    // the next forward boundary commits new membership before selecting the next item.
+    Fixture f({DirectoryEntry{1, "/music", {}, true}});
+    check(std::get<Scan>(f.latest_scan(1).operation).recursive,
+          "Restored recursion used initially");
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    const auto initial = f.controller.snapshot();
+    const auto a = initial.playlist->at(0)->id;
+    const auto b = initial.playlist->at(1)->id;
+    f.command(Start{});
+    check(f.scan_count(1) == 1, "Automatic refresh disabled by default");
+    f.player->ready(10s, true);
+    f.drain();
+    f.command(SetRefreshPolicy{{true}});
+    const auto scan = f.latest_scan(1);
+    const auto before = f.controller.snapshot();
+    const auto count = f.discovery->requests.size();
+    check(std::get<Scan>(scan.operation).recursive, "Automatic refresh uses configured recursion");
+    f.deliver(scan, Paths{"/music/a.mp3", "/music/nested/c.mp3"});
+    auto staged = f.controller.snapshot();
+    check(staged.playlist == before.playlist && staged.order == before.order &&
+              staged.token == before.token && staged.current == a,
+          "Staging does not change playlist, order, or playback");
+    check(staged.staged_directory_refreshes == std::vector<ItemId>{1} &&
+              !staged.pending_discovery.contains(1),
+          "Staged result published independently");
+    check(f.discovery->requests.size() == count, "No child probe until membership is committed");
+    f.command(Previous{});
+    f.command(Select{999});
+    check(f.controller.snapshot().staged_directory_refreshes.size() == 1,
+          "Invalid navigation is not a playback boundary");
+    f.player->finish();
+    f.drain();
+    const auto after = f.controller.snapshot();
+    check(after.playlist->index_of(a) == 0 && !after.playlist->index_of(b),
+          "Surviving identity preserved");
+    check(after.current == after.playlist->at(1)->id && after.current != b &&
+              after.token != before.token,
+          "New child selected instead of removed pending item");
+    check(after.order == std::vector<ItemId>{a, *after.current} && after.completed_items == 1,
+          "Committed history and completion counter preserved");
+    check(after.staged_directory_refreshes.empty() && f.scan_count(1) == 3,
+          "Next load schedules one new refresh");
+    check(std::any_of(f.discovery->requests.begin(), f.discovery->requests.end(),
+                      [&](const auto& r) {
+                          return r.id == *after.current &&
+                                 std::holds_alternative<Probe>(r.operation);
+                      }),
+          "New child scheduled for metadata after commit");
+    check(before.playlist->index_of(b).has_value(), "Old immutable snapshot remains unchanged");
+}
+
+void late_refresh_does_not_block() {
+    // Contract: a slow scan never stalls EOF or creates another queued automatic scan.
+    // If playback has already completed, the result updates membership without restarting.
+    Fixture f({DirectoryEntry{1, "/music", {}}});
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    const auto scan = f.latest_scan(1);
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().current == f.controller.snapshot().playlist->at(1)->id &&
+              f.controller.snapshot().session == SessionState::active && f.scan_count(1) == 2,
+          "Next track starts using current revision while scan remains pending");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().session == SessionState::completed,
+          "Last EOF does not wait for scan");
+    f.deliver(scan, Paths{"/music/a.mp3", "/music/b.mp3", "/music/c.mp3"});
+    const auto after = f.controller.snapshot();
+    check(after.playlist->size() == 3 && after.session == SessionState::completed && !after.token &&
+              after.staged_directory_refreshes.empty(),
+          "Late result updates idle membership without restarting");
+}
+
+void explicit_refresh_supersedes_staging() {
+    // Contract: manual requests and explicit resolved edits take precedence over
+    // prefetched results, including the empty-playlist stop path.
+    Fixture f({DirectoryEntry{1, "/music", {}}});
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    const auto automatic = f.latest_scan(1);
+    f.deliver(automatic, Paths{"/music/a.mp3", "/music/obsolete.mp3"});
+    const auto token = f.controller.snapshot().token;
+    f.command(RequestDirectoryScan{1, true});
+    const auto manual = f.latest_scan(1);
+    check(f.controller.snapshot().staged_directory_refreshes.empty(),
+          "Manual refresh retires staging");
+    f.deliver(automatic, Paths{"/music/obsolete.mp3"});
+    f.deliver(manual, Paths{"/music/a.mp3", "/music/nested/b.mp3"});
+    check(f.controller.snapshot().playlist->size() == 2 && f.controller.snapshot().token == token &&
+              f.controller.snapshot().staged_directory_refreshes.empty(),
+          "Manual result applied immediately");
+    f.command(Next{});
+    const auto next_scan = f.latest_scan(1);
+    check(std::get<Scan>(next_scan.operation).recursive,
+          "Manual recursive option persists to automatic scan");
+    f.deliver(next_scan, Paths{"/music/nested/b.mp3", "/music/obsolete.mp3"});
+    f.command(EditCommand{RefreshDirectory{1, {}}});
+    const auto stopped = f.controller.snapshot();
+    check(stopped.playlist->size() == 0 && stopped.session == SessionState::stopped &&
+              !stopped.token && stopped.staged_directory_refreshes.empty(),
+          "Explicit empty refresh cannot resurrect staged paths");
+    f.deliver(next_scan, Paths{"/music/obsolete.mp3"});
+    check(f.controller.snapshot().playlist->size() == 0,
+          "Duplicate result cannot resurrect explicit removal");
+}
+
+void empty_boundary_and_failure() {
+    // Contract: natural completion wins when staged refresh removes the last track;
+    // staged discoveries cannot extend consecutive failure recovery.
+    Fixture f({DirectoryEntry{1, "/music", {}}});
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    f.deliver(f.latest_scan(1), Paths{});
+    f.player->ready(1s, true);
+    f.player->finish();
+    f.drain();
+    auto empty = f.controller.snapshot();
+    check(empty.playlist->size() == 0 && empty.session == SessionState::completed &&
+              empty.completed_items == 1 && !empty.token,
+          "Natural EOF remains completion when last child vanishes");
+
+    Fixture g({DirectoryEntry{1, "/music", {}}});
+    g.deliver(g.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    g.command(SetPlaybackPolicy{{false, true, {}}});
+    g.command(SetRefreshPolicy{{true}});
+    g.command(Start{});
+    g.deliver(g.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3", "/music/c.mp3"});
+    g.player->fail("First failure");
+    g.drain();
+    check(g.controller.snapshot().playlist->size() == 2 && g.scan_count(1) == 2,
+          "Failure advancement neither commits staged work nor starts new automatic scans");
+    g.player->fail("Second failure");
+    g.drain();
+    auto failed = g.controller.snapshot();
+    check(failed.session == SessionState::failed && failed.playlist->size() == 3 && !failed.token &&
+              failed.failed_items.size() == 2 && failed.staged_directory_refreshes.empty(),
+          "Failure exhausts original candidates before applying staged additions");
+}
+
+void cancel_refresh_and_remove_directory() {
+    // Contract: disable retires only automatic work; removal retires staged work;
+    // neither late callbacks nor automatic refreshes can resurrect a directory.
+    Fixture f({DirectoryEntry{1, "/one", {}}, DirectoryEntry{2, "/two", {}},
+               DirectoryEntry{3, "/three", {}}});
+    f.deliver(f.latest_scan(1), Paths{"/one/a.mp3"});
+    f.deliver(f.latest_scan(2), Paths{"/two/b.mp3"});
+    f.deliver(f.latest_scan(3), Paths{"/three/c.mp3"});
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    const auto pending = f.latest_scan(1);
+    const auto staged = f.latest_scan(2);
+    f.deliver(staged, Paths{"/two/new.mp3"});
+    f.command(RequestDirectoryScan{3});
+    const auto manual = f.latest_scan(3);
+    f.command(SetRefreshPolicy{{false}});
+    auto disabled = f.controller.snapshot();
+    check(!disabled.pending_discovery.contains(1) && disabled.pending_discovery.contains(3) &&
+              disabled.staged_directory_refreshes.empty(),
+          "Disable preserves independent manual request");
+    f.deliver(pending, Paths{});
+    f.deliver(staged, Paths{});
+    f.deliver(manual, Paths{"/three/c.mp3", "/three/d.mp3"});
+    check(f.controller.snapshot().playlist->size() == 4,
+          "Disabled automatic results ignored, manual result applied");
+    f.command(SetRefreshPolicy{{true}});
+    const auto removed_scan = f.latest_scan(2);
+    f.deliver(removed_scan, Paths{"/two/new.mp3"});
+    f.command(EditCommand{RemoveEntry{2}});
+    check(f.controller.snapshot().staged_directory_refreshes.empty(),
+          "Removing folder retires staged result");
+    f.deliver(removed_scan, Paths{"/two/new.mp3"});
+    f.command(Stop{});
+    check(f.controller.snapshot().playlist->entries().size() == 2,
+          "Removed directory cannot be restored by a late callback");
+}
+
+void batch_shuffle_at_boundary() {
+    // Contract: completed automatic scans from several directories publish one
+    // membership revision before the pending shuffled suffix is reconciled.
+    Fixture f({DirectoryEntry{1, "/one", {}}, DirectoryEntry{2, "/two", {}},
+               MediaItem{3, RemoteMedia{"https://example.invalid/audio"}, {}}});
+    f.deliver(f.latest_scan(1), Paths{"/one/a.mp3", "/one/b.mp3"});
+    f.deliver(f.latest_scan(2), Paths{"/two/c.mp3", "/two/d.mp3"});
+    f.command(SetPlaybackPolicy{{true, false, {}}});
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    const auto before = f.controller.snapshot();
+    const auto current = *before.current;
+    f.deliver(f.latest_scan(1), Paths{"/one/a.mp3", "/one/new.mp3"});
+    f.deliver(f.latest_scan(2), Paths{"/two/c.mp3", "/two/new.mp3"});
+    const auto staged = f.controller.snapshot();
+    check(staged.order == before.order && staged.playlist == before.playlist &&
+              staged.staged_directory_refreshes == std::vector<ItemId>{1, 2},
+          "All ready scans held until boundary");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    const auto after = f.controller.snapshot();
+    check(after.order.front() == current && after.current != current && after.completed_items == 1,
+          "Committed shuffled prefix survives batch reconciliation");
+    std::unordered_set<ItemId> pending(after.order.begin() + 1, after.order.end());
+    check(pending.size() == after.order.size() - 1,
+          "Pending order contains no duplicate identities");
+    for (std::size_t i = 0; i < after.playlist->size(); ++i) {
+        const auto id = after.playlist->at(i)->id;
+        check(id == current || pending.erase(id) == 1,
+              "Every new surviving non-history item is represented");
+    }
+    check(pending.empty() && after.staged_directory_refreshes.empty(),
+          "Removed pending identities excluded");
+}
+
+void disable_releases_waiting_activation() {
+    // Contract: cancelling the last automatic scan releases an activation waiting on it.
+    Fixture f({DirectoryEntry{1, "/music", {}}});
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    const auto auto_scan = f.latest_scan(1);
+    f.command(Stop{});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().waiting_for_discovery,
+          "Activation waits for pending directory work");
+    f.command(SetRefreshPolicy{{false}});
+    check(!f.controller.snapshot().waiting_for_discovery &&
+              f.controller.snapshot().session == SessionState::active,
+          "Disabling refresh releases pending activation");
+    f.deliver(auto_scan, Paths{});
+    check(f.controller.snapshot().playlist->size() == 1,
+          "Cancelled result has no effect after activation");
+}
+
+void failed_refresh_and_limit() {
+    // Contract: failed automatic refresh keeps the current revision; a successful
+    // later refresh cannot override the natural-completion budget.
+    Fixture f({DirectoryEntry{1, "/music", {}}});
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    f.command(SetPlaybackPolicy{{false, true, 2}});
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    const auto first = f.controller.snapshot();
+    f.deliver(f.latest_scan(1), Failure{"Storage unavailable"});
+    auto failed_scan = f.controller.snapshot();
+    check(failed_scan.playlist == first.playlist && failed_scan.token == first.token &&
+              failed_scan.discovery_errors.at(1) == "Storage unavailable" &&
+              failed_scan.staged_directory_refreshes.empty(),
+          "Failed automatic refresh keeps cached membership");
+    f.player->ready(1s, true);
+    f.player->finish();
+    f.drain();
+    check(f.scan_count(1) == 3 && f.controller.snapshot().session == SessionState::active,
+          "Later track may request a new refresh without a retry queue");
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3", "/music/c.mp3"});
+    f.player->ready(1s, true);
+    f.player->finish();
+    f.drain();
+    const auto completed = f.controller.snapshot();
+    check(completed.session == SessionState::completed && completed.completed_items == 2 &&
+              completed.playlist->size() == 3 && !completed.token && f.scan_count(1) == 3,
+          "Completion limit wins over newly discovered candidates and loop policy");
+}
+
+void manual_boundary_commits() {
+    // Contract: explicit navigation sees newly committed membership; a selection
+    // retired by the same boundary cannot load obsolete media.
+    Fixture f({DirectoryEntry{1, "/music", {}}});
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    const auto b = f.controller.snapshot().playlist->at(1)->id;
+    f.command(SetRefreshPolicy{{true}});
+    f.command(Start{});
+    const auto first = f.controller.snapshot();
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/c.mp3"});
+    f.command(Select{b});
+    const auto rejected = f.controller.snapshot();
+    check(!rejected.playlist->index_of(b) && rejected.current == first.current &&
+              rejected.token == first.token,
+          "A selected occurrence removed at the boundary cannot load");
+    f.command(Next{});
+    const auto next = f.controller.snapshot();
+    check(next.current == next.playlist->at(1)->id && next.completed_items == 0 &&
+              next.token != first.token,
+          "Manual next selects committed replacement without counting EOF");
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/c.mp3", "/music/d.mp3"});
+    f.command(Previous{});
+    const auto previous = f.controller.snapshot();
+    check(previous.current == first.current && previous.playlist->size() == 3 &&
+              previous.staged_directory_refreshes.empty(),
+          "Previous commits ready scans and preserves history");
+}
+
 void actual_worker() {
     // Contract: worker calls real resolver and publishes a result on its own thread.
     std::mutex mutex;
@@ -238,9 +558,18 @@ int main() {
         scans_and_metadata();
         stale_probe_and_removal();
         activation_waits_and_probe_merges();
+        boundary_reconciliation();
+        late_refresh_does_not_block();
+        explicit_refresh_supersedes_staging();
+        empty_boundary_and_failure();
+        cancel_refresh_and_remove_directory();
+        batch_shuffle_at_boundary();
+        disable_releases_waiting_activation();
+        failed_refresh_and_limit();
+        manual_boundary_commits();
         actual_worker();
         worker_coalesces();
-        std::cout << "PASS: five discovery contracts\n";
+        std::cout << "PASS: fourteen discovery contracts\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

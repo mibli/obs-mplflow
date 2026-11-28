@@ -26,6 +26,10 @@ namespace edit {
 [[nodiscard]] Playlist configure_directory(const Playlist& playlist, ItemId entry_id,
                                            ItemId replacement_id, std::filesystem::path path);
 
+// Changing scan options preserves the directory and cached children until a scan succeeds.
+[[nodiscard]] Playlist set_directory_recursive(const Playlist& playlist, ItemId directory_id,
+                                               bool recursive);
+
 // A successful scan supplies paths in resolver-defined order. Retained paths
 // keep their identities and metadata. Failed scans must not call this operation.
 [[nodiscard]] Playlist refresh_directory(const Playlist& playlist, ItemId directory_id,
