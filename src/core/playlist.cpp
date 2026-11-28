@@ -1,5 +1,6 @@
 #include "core/playlist.hpp"
 
+#include <set>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -30,7 +31,13 @@ Playlist::Playlist(std::vector<Entry> entries) : entries_(std::move(entries)) {
         } else {
             const auto& directory = std::get<DirectoryEntry>(entry);
             add(directory.id);
+            std::set<std::filesystem::path> paths;
             for (const auto& child : directory.children) {
+                const auto* local = std::get_if<LocalFile>(&child.location);
+                if (!local || local->path.empty() || !paths.insert(local->path).second) {
+                    throw std::invalid_argument(
+                        "Directory children must have unique nonempty local paths");
+                }
                 add(child.id);
             }
         }
