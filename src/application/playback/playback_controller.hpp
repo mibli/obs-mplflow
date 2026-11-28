@@ -29,6 +29,9 @@ struct RefreshPolicy {
 struct SetRefreshPolicy {
     RefreshPolicy policy;
 };
+struct SetPlayerOptions {
+    PlayerOptions options;
+};
 struct SetPlaybackPolicy {
     PlaybackPolicy policy;
 };
@@ -60,14 +63,21 @@ struct Pause {};
 struct Resume {};
 struct Seek {
     Milliseconds position;
+    // Optional attempt guard for delayed UI gestures.
+    std::optional<PlaybackToken> expected_token = std::nullopt;
+};
+// An ingress fence acknowledges preceding messages, not unfinished I/O.
+struct Synchronize {
+    std::uint64_t id;
 };
 // Commands carry locators, not caller-assigned occurrence identities.
 struct InsertMedia {
-    std::size_t position;
+    // nullopt appends at execution time.
+    std::optional<std::size_t> position;
     Location location;
 };
 struct InsertDirectory {
-    std::size_t position;
+    std::optional<std::size_t> position;
     std::filesystem::path path;
     bool recursive = false;
 };
@@ -106,10 +116,10 @@ struct UpdateMetadata {
 using EditCommand =
     std::variant<InsertMedia, InsertDirectory, RemoveEntry, MoveEntry, ConfigureMedia,
                  ConfigureDirectory, RefreshDirectory, UpdateMetadata>;
-using Command =
-    std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
-                 SetPlaybackPolicy, SetLifecyclePolicy, SetSourceActive, SetStreamingEstablished,
-                 RequestDirectoryScan, RequestMetadataProbe, SetRefreshPolicy>;
+using Command = std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
+                             SetPlaybackPolicy, SetLifecyclePolicy, SetSourceActive,
+                             SetStreamingEstablished, RequestDirectoryScan, RequestMetadataProbe,
+                             SetRefreshPolicy, SetPlayerOptions, Synchronize>;
 
 struct ControllerSnapshot {
     Snapshot playlist;
@@ -138,6 +148,7 @@ struct ControllerSnapshot {
     RefreshPolicy refresh_policy;
     std::vector<ItemId> staged_directory_refreshes;
     PlayerOptions player_options;
+    std::uint64_t completed_fence = 0;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -201,6 +212,8 @@ class PlaybackController final {
     Snapshot playlist_;
     std::unique_ptr<Player> player_;
     PlayerOptions options_;
+    unsigned loaded_speed_percent_ = 100;
+    std::uint64_t completed_fence_ = 0;
     PlaybackPolicy policy_;
     LifecyclePolicy lifecycle_;
     RefreshPolicy refresh_policy_;

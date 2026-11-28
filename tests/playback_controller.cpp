@@ -794,6 +794,53 @@ void timing_removed_metadata_and_waiting() {
           "Failure is not a zero countdown");
 }
 
+void queued_ui_commands() {
+    // Contract: append resolves at execution; guarded seeks cannot affect a new attempt.
+    Fixture f;
+    f.controller.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/c.mp3"}}});
+    f.controller.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/d.mp3"}}});
+    f.drain();
+    auto state = f.controller.snapshot();
+    check(state.playlist->at(2)->id == 3 && state.playlist->at(3)->id == 4,
+          "Queued append retains order");
+    f.start();
+    const auto old = f.controller.snapshot().token;
+    f.command(Seek{3s, old});
+    check(f.controller.snapshot().player.position == 3s, "Current attempt accepts seek");
+    f.player->finish();
+    f.controller.post(Seek{5s, old});
+    f.drain();
+    f.player->ready(10s, true);
+    f.drain();
+    check(f.controller.snapshot().current == 2 && f.controller.snapshot().player.position == 0ms,
+          "Old gesture cannot seek replacement");
+}
+void next_load_options() {
+    // Contract: decoder options are next-load settings; current speed is retained in timing.
+    Fixture f;
+    Metadata metadata;
+    metadata.duration = 20s;
+    f.command(EditCommand{UpdateMetadata{2, metadata}});
+    f.start();
+    const auto token = f.controller.snapshot().token;
+    f.command(SetPlayerOptions{{true, true, 200}});
+    auto state = f.controller.snapshot();
+    check(state.token == token && f.player->request()->options.speed_percent == 100,
+          "Current decoder is unchanged");
+    check(state.player_options.speed_percent == 200 && state.timing.track_remaining.value == 10s &&
+              state.timing.session_remaining.value == 20s,
+          "Current and future speed differ in timing");
+    f.command(SetPlayerOptions{{false, false, 0}});
+    check(!f.controller.snapshot().policy_error.empty() &&
+              f.controller.snapshot().player_options.speed_percent == 200,
+          "Zero speed rejected");
+    f.player->finish();
+    f.drain();
+    check(f.player->request()->options.speed_percent == 200 &&
+              f.player->request()->options.hardware_decoding,
+          "New load uses settings");
+}
+
 } // namespace
 
 int main() {
@@ -802,6 +849,8 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"Queued append and attempt-scoped seek", queued_ui_commands},
+        {"Next-load decoder options and mixed-speed estimates", next_load_options},
         {"Timing follows actual shuffled traversal and surviving history",
          timing_shuffle_and_history},
         {"Timing retains removed metadata and distinguishes waiting and failure",

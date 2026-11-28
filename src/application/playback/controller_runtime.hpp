@@ -27,6 +27,8 @@ class ControllerRuntime final {
     // False means execution has failed or shutdown has started, not that a
     // previously accepted command is guaranteed to have executed.
     [[nodiscard]] bool post(Command command);
+    // Acknowledge previously queued commands in a future publication.
+    [[nodiscard]] std::optional<std::uint64_t> post_fence();
     [[nodiscard]] PublishedState snapshot() const;
     // Wait for a different publication, or return empty on timeout/termination.
     // Intended for non-GUI consumers and tests; GUI readers need not block.
@@ -42,6 +44,7 @@ class ControllerRuntime final {
     PublishedState published_;
     std::exception_ptr failure_;
     bool closed_ = false;
+    std::uint64_t last_fence_ = 0;
     std::jthread thread_;
 };
 

@@ -33,6 +33,8 @@ struct TimingInput {
     bool loop;
     bool shuffle;
     std::optional<std::size_t> remaining_completions;
+    // Future loads may use a different configured speed.
+    std::optional<unsigned> future_speed_percent = std::nullopt;
 };
 [[nodiscard]] PlaybackTiming calculate_timing(const TimingInput& input);
 

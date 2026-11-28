@@ -27,11 +27,19 @@ ControllerRuntime::~ControllerRuntime() {
 
 bool ControllerRuntime::post(Command command) {
     std::lock_guard lock(publication_mutex_);
-    if (closed_) {
+    if (closed_ || std::holds_alternative<Synchronize>(command)) {
         return false;
     }
     controller_->post(std::move(command));
     return true;
+}
+
+std::optional<std::uint64_t> ControllerRuntime::post_fence() {
+    std::lock_guard lock(publication_mutex_);
+    if (closed_ || last_fence_ == std::numeric_limits<std::uint64_t>::max())
+        return std::nullopt;
+    controller_->post(Synchronize{++last_fence_});
+    return last_fence_;
 }
 
 PublishedState ControllerRuntime::snapshot() const {

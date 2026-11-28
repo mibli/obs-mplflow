@@ -30,7 +30,7 @@ std::optional<long double> sum(std::span<const Duration> values) {
 } // namespace
 
 PlaybackTiming calculate_timing(const TimingInput& input) {
-    if (!input.speed_percent)
+    if (!input.speed_percent || input.future_speed_percent == 0)
         throw std::invalid_argument("Timing requires nonzero speed");
     PlaybackTiming result;
     if (input.completed) {
@@ -69,7 +69,8 @@ PlaybackTiming calculate_timing(const TimingInput& input) {
     const auto tail = sum(input.suffix.first(take));
     if (!tail)
         return result;
-    total += *tail;
+    const auto current_wall = total * 100.0L / input.speed_percent;
+    total = *tail;
     remaining -= take;
     if (input.loop && remaining && !input.cycle.empty()) {
         const auto cycles = remaining / input.cycle.size();
@@ -93,7 +94,9 @@ PlaybackTiming calculate_timing(const TimingInput& input) {
             total += *prefix;
         }
     }
-    result.session_remaining = wall_time(total, input.speed_percent);
+    result.session_remaining = wall_time(
+        current_wall + total * 100.0L / input.future_speed_percent.value_or(input.speed_percent),
+        100);
     return result;
 }
 } // namespace playlist::playback

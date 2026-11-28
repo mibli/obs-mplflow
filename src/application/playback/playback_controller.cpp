@@ -134,7 +134,8 @@ ControllerSnapshot PlaybackController::snapshot() const {
             timing(),
             refresh_policy_,
             std::move(staged),
-            options_};
+            options_,
+            completed_fence_};
 }
 
 PlaybackTiming PlaybackController::timing() const {
@@ -169,8 +170,8 @@ PlaybackTiming PlaybackController::timing() const {
     if (remaining)
         *remaining = *remaining > completed_items_ ? *remaining - completed_items_ : 0;
     return calculate_timing({session_ == SessionState::active, session_ == SessionState::completed,
-                             status_, loaded_duration_, options_.speed_percent, suffix, cycle,
-                             policy_.loop, policy_.shuffle, remaining});
+                             status_, loaded_duration_, loaded_speed_percent_, suffix, cycle,
+                             policy_.loop, policy_.shuffle, remaining, options_.speed_percent});
 }
 
 void PlaybackController::replace_playlist(Playlist playlist, bool defer_empty_stop) {
@@ -212,11 +213,12 @@ void PlaybackController::handle_edit(const EditCommand& command) {
             [this](const auto& action) -> Playlist {
                 using T = std::decay_t<decltype(action)>;
                 if constexpr (std::is_same_v<T, InsertMedia>) {
-                    return edit::insert(*playlist_, action.position,
+                    return edit::insert(*playlist_,
+                                        action.position.value_or(playlist_->entries().size()),
                                         MediaItem{allocator_.allocate(), action.location, {}});
                 } else if constexpr (std::is_same_v<T, InsertDirectory>) {
                     return edit::insert(
-                        *playlist_, action.position,
+                        *playlist_, action.position.value_or(playlist_->entries().size()),
                         DirectoryEntry{allocator_.allocate(), action.path, {}, action.recursive});
                 } else if constexpr (std::is_same_v<T, RemoveEntry>) {
                     return edit::remove(*playlist_, action.id);
@@ -459,6 +461,7 @@ void PlaybackController::load(ItemId id) {
     status_.state = PlayerState::loading;
     loaded_duration_ = playlist_->at(*index)->metadata.duration;
     error_.clear();
+    loaded_speed_percent_ = options_.speed_percent;
     player_->load({*token_, playlist_->at(*index)->location, options_});
     // EOF or failure may already have been queued when deactivation paused us.
     // Any replacement load must inherit the outstanding pause intent.
@@ -706,6 +709,15 @@ void PlaybackController::handle(const Command& command) {
                 request_probe(action.id);
             } else if constexpr (std::is_same_v<T, SetPlaybackPolicy>) {
                 set_policy(action.policy);
+            } else if constexpr (std::is_same_v<T, Synchronize>) {
+                completed_fence_ = std::max(completed_fence_, action.id);
+            } else if constexpr (std::is_same_v<T, SetPlayerOptions>) {
+                if (action.options.speed_percent == 0) {
+                    policy_error_ = "Playback speed must be positive";
+                } else {
+                    options_ = action.options;
+                    policy_error_.clear();
+                }
             } else if constexpr (std::is_same_v<T, SetRefreshPolicy>) {
                 set_refresh_policy(action.policy);
             } else if constexpr (std::is_same_v<T, SetLifecyclePolicy>) {
@@ -760,7 +772,7 @@ void PlaybackController::handle(const Command& command) {
                     player_->resume();
                 }
             } else if constexpr (std::is_same_v<T, Seek>) {
-                if (token_) {
+                if (token_ && (!action.expected_token || action.expected_token == token_)) {
                     player_->seek(action.position);
                 }
             }

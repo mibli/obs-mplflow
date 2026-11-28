@@ -194,6 +194,18 @@ void execution_failure() {
     }
     check(stopped, "Backend stopped before runtime destruction returns");
 }
+void fence_acknowledges_prior_commands() {
+    ControllerRuntime runtime(make_controller());
+    check(runtime.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}}),
+          "Edit accepted");
+    check(runtime.post(SetPlayerOptions{{false, false, 150}}), "Settings accepted");
+    const auto fence = runtime.post_fence();
+    check(fence.has_value(), "Fence accepted");
+    auto state = await(runtime, [&](const auto& s) { return s.completed_fence >= *fence; });
+    check(state->state.playlist->size() == 1 && state->state.player_options.speed_percent == 150,
+          "Fence publishes preceding commands");
+    check(!runtime.post(Synchronize{999}), "Fence IDs allocated only by runtime");
+}
 } // namespace
 
 int main() {
@@ -203,7 +215,8 @@ int main() {
         discovery_wakes_runtime();
         idle_shutdown();
         execution_failure();
-        std::cout << "Five runtime contracts passed\n";
+        fence_acknowledges_prior_commands();
+        std::cout << "Six runtime contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

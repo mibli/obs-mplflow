@@ -1,45 +1,32 @@
-# Playlist preview — first vertical slice
+# Playlist preview — v19 controller-backed Qt preview
 
-A standalone C++20/Qt 6 prototype. No OBS, FFmpeg or upstream plugin code is required. This is a new experimental implementation, not a patch to the existing plugin. Licensing for a future distributed plugin is deliberately not decided here.
+A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin code is used. OBS decoding is not implemented yet; the preview uses a silent simulated player. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; the final v19 section describes current behavior.
 
 ## Build on Manjaro / Arch
 
-With GCC, CMake and Qt 6 base installed (`sudo pacman -S --needed gcc cmake qt6-base`):
+With GCC, CMake, Qt 6 base, FFmpeg, pkgconf and Boost headers installed:
 
 ```sh
+sudo pacman -S --needed gcc cmake qt6-base ffmpeg pkgconf boost
 cmake -S . -B build
 cmake --build build -j
-ctest --test-dir build --output-on-failure
+ctest --test-dir build -V
 ./build/playlist-preview
 ```
 
-Core-only build (no Qt):
+To restore an exported JSON configuration, pass its path as the sole positional argument:
 
 ```sh
-cmake -S . -B build-core -DBUILD_PREVIEW=OFF
-cmake --build build-core
-ctest --test-dir build-core --output-on-failure
+./build/playlist-preview /absolute/path/to/playlist.json
 ```
 
-## Prototype scope
+Qt model tests run offscreen automatically. Without Qt, FFmpeg and Boost, use:
 
-The sample entries are illustrative, not real media. Expand/collapse folders, select rows, double-click a media item to simulate playback, and stop mock playback. Playing rows have a play icon and bold text; folder children are muted visually but selectable. A collapsed directory containing the active item is marked too. The order column is sequential, not a shuffle implementation. Metadata is supplied by fixtures; files are not scanned or decoded.
-
-## Boundaries
-
-- `playlist-core`: standard C++ types and immutable-by-contract playlist snapshots. Hierarchical storage and derived flat indexing; no second media array. IDs identify occurrences rather than filenames. The caller supplies and preserves IDs across revisions. Folder children are a flat collection; production resolution will produce local files only.
-- `playlist-qt`: read-only `QAbstractItemModel` adapter retaining a shared snapshot. Model calls and snapshot updates belong on the GUI thread. Snapshot replacement currently uses a full model reset; incremental updates and selection/expansion restoration are deferred.
-- `playlist-preview`: fixture data and mock transport interaction. The adapter's `setPlaying` method is a temporary presentation input; the eventual controller will supply this together with playlist/traversal state in a coherent snapshot.
-
-No background threads or mutexes are introduced yet: there is no concurrent mutation in this slice. Future publication will synchronize immutable snapshots at the controller boundary, not on every Qt data access.
-
-## Next steps
-
-Validate the Qt model in the standalone app, ideally with `QAbstractItemModelTester`; add stable selection/expansion restoration, directory resolution and refresh, then the independent PlaybackOrder and controller. Add OBS and FFmpeg adapters only once the domain contracts are exercised.
-
-## Verification
-
-The core target and tests were compiled and executed successfully with GCC/CMake in the generation environment. Qt 6 development packages were unavailable there; the preview has not been compiled or run there.
+```sh
+cmake -S . -B build-core -DBUILD_PREVIEW=OFF -DBUILD_METADATA_PROVIDER=OFF -DBUILD_JSON_CODEC=OFF
+cmake --build build-core -j
+ctest --test-dir build-core -V
+```
 
 ## Second preview iteration
 
@@ -510,3 +497,98 @@ The persistence suite covers configuration capture/restore, detached current
 items, new allocator IDs, initial discovery with surviving/disappearing cached
 children, absolute path validation, JSON round trips including Unicode and
 maximum uint64 IDs, empty configuration, and rejection of malformed documents.
+
+
+## Nineteenth iteration — controller-backed Qt integration
+
+The Qt adapter now consumes `ControllerRuntime` publications instead of owning
+its own playlist, traversal, playback clock or allocator. `make_playlist_window`
+creates the modeless manager and its transport window on the GUI thread. The
+caller owns the runtime and must destroy the window before the runtime. In the
+preview, `main.cpp` composes the runtime with the real discovery worker and
+optional metadata provider, a silent `SimulatedPlayer`, and optional JSON import
+and export. `playlist-qt` does not depend on the JSON codec, FFmpeg or a particular
+player implementation. The standalone preview begins with an empty playlist
+unless a JSON file is supplied. No actual audio/video decoding occurs.
+
+The manager posts value commands for all playlist edits, recursion configuration,
+manual scans, playback settings, visibility/restart settings, refresh settings,
+decoder options and transport. File dialogs yield absolute paths. URL inputs
+reject empty values and embedded NUL. Add commands use `std::nullopt` position
+for append-at-execution semantics, so a batch of posted additions cannot use a
+stale GUI row count. The selection and expansion states are restored by ID
+when the hierarchy changes. Metadata-only changes preserve model indexes;
+traversal order, playing decoration, discovery state and warning diagnostics
+come from the same coherent publication. `QAbstractItemModelTester` is included
+in an offscreen Qt test target. The manager remains modeless with `Qt::Dialog`
+window hints; actual i3 floating behavior still depends on WM configuration.
+
+The GUI uses a 100 ms Qt timer to acquire the latest immutable publication;
+unchanged publications are ignored. No GUI thread waits for the runtime, and no
+extra GUI bridge thread is introduced. This is a latest-state presentation,
+not a reliable application event stream. Playback buttons submit transport
+commands; the seek slider uses the reported media timeline and carries the
+attempt token captured during the gesture. `Seek::expected_token` is validated
+by the controller, avoiding a race where a queued EOF changes the attempt
+before the seek command executes. Keyboard and page seek steps also carry the
+published token. Track and session time estimates are consumed directly from
+the snapshot. The standalone transport has simulated Active and Streaming
+switches for exercising lifecycle policies; these are not OBS controls.
+
+`SetPlayerOptions` updates configured decoder options for subsequent loads.
+It does not reload or change the speed of an already active decoder. The
+controller retains the active load's speed and the pure timing calculator
+uses configured future speed for the remaining suffix/cycles. Zero speed is
+rejected. The GUI accepts a positive integer speed percentage; the eventual
+OBS backend may impose a narrower supported range. The silent preview backend
+reports synthetic 180-second local durations (not actual file durations) and
+unknown, unseekable remote durations. It neither opens local files nor connects
+to URLs. The real metadata provider still supplies actual discovered tags and
+metadata durations to the playlist model. Its playback timing is demonstration
+only, and can differ from metadata; hardware and close-when-inactive options
+are stored but not enacted by the simulator. The simulator samples its steady
+clock on a thread that blocks while inactive; pause/seek/stop/load are synchronized,
+and event sink detachment quiesces callbacks. Existing deterministic MockPlayer
+remains the integration-test backend.
+
+`ControllerRuntime::post_fence()` returns a per-runtime sequence ID. A
+publication with `completed_fence >= id` acknowledges that previously enqueued
+commands have been processed. The fence does not imply they succeeded and does
+not wait for work whose results have not yet been enqueued (e.g. scans or decoder
+callbacks). The GUI uses fences to avoid overwriting locally edited settings
+with older publications, and to export only after earlier queued edits have
+been processed. Export is optional and supplied by the standalone composition
+as a callback; JSON writes use `QSaveFile` for atomic replacement. Export
+captures a single coherent publication, not every intermediate state.
+
+### Persistence save scheduling — OBS integration TODO
+
+Keep persistent configuration dirty tracking separate from serialization.
+Request a save after committed settings/playlist edits, and after a successful
+manual scan that actually changes cached membership. Capture the latest
+configuration when OBS requests settings (including any periodic save request),
+and flush it before source/application shutdown. Automatic refreshes and
+track checkpoint changes may mark the cache dirty but should be coalesced into
+those saves, not trigger repeated serialization. Metadata/position publications
+do not require saving. A command ingress fence alone is insufficient to
+acknowledge asynchronous manual scan completion; OBS integration must observe
+the accepted scan result/commit separately. Standalone v19 supports explicit
+fenced export and startup import only; automatic save, dirty notifications,
+OBS save callbacks, and shutdown flush are not implemented yet. Closing the
+preview while an export is still pending may cancel it; wait for export to
+finish before closing. JSON encoding and disk writes happen on the GUI thread
+for explicit export only; production save scheduling/I/O is still to be decided.
+
+### Verification and limitations
+
+The dependency-free and JSON-enabled C++ builds include controller tests for
+queued append, attempt-scoped seek, next-load decoder options and mixed-speed
+estimates, runtime fence acknowledgement, plus a silent backend contract test.
+The Qt model test checks hierarchy, metadata-only index stability, traversal
+order and diagnostics. Qt 6 development headers are unavailable in the generation
+environment and package download was blocked by DNS, so the Qt adapter and its
+offscreen model test have not been compiled or run here. FFmpeg development
+headers are also unavailable. The GUI needs a local build and smoke test before
+OBS integration. Filters toolbar integration, actual OBS media backend, native
+transport placement, completion notifications, AUR packaging and user-facing
+how-tos/timing documentation remain pending.
