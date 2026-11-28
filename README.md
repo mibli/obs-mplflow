@@ -279,3 +279,64 @@ Five new runtime contracts cover immutable coherent publication and old revision
 retention, concurrent producers/readers and source isolation, discovery waking an
 inactive controller, stop-aware idle shutdown, and unexpected execution failure.
 No test uses sleeps; blocking waits have deadlines to make failures diagnosable.
+
+## v16: Playback timing and remaining-session estimates
+
+`application/playback/timing.hpp` defines a pure calculation component. The
+controller supplies the current decoder status, current occurrence's metadata
+fallback, effective traversal suffix, configured cycle durations, speed, and
+remaining natural-completion budget. The calculator does not query the player,
+access a filesystem, mutate traversal, generate a shuffle, or read a clock.
+Every coherent controller/runtime snapshot now includes `PlaybackTiming`.
+
+- `elapsed` and `duration` describe the media timeline. `track_remaining` and
+  `session_remaining` describe remaining playback time at configured speed,
+  rounded up to milliseconds. They exclude loading/buffering delays and future
+  pauses, and assume successful natural completion under the current policy and
+  membership. A paused track retains its estimate, not a ticking deadline.
+- `TimeEstimate` distinguishes `finite` (including zero), `unknown` (missing
+  duration/position, unpredictable future shuffled prefix, or unrepresentable
+  result), `unbounded` (loop with no completion limit and available candidates),
+  and `unavailable` (no active attempt/session, including initial waiting,
+  stopped and failed sessions). A naturally completed session reports finite zero.
+  A zero estimate is never a completion event; accepted natural EOF drives
+  completion. A URL alone does not establish that its duration is unbounded.
+- Current decoder duration takes precedence over metadata. Loading starts at
+  media position zero; a missing position during playback remains unknown.
+  Negative positions and overshoots clamp to the timeline, and negative durations
+  are treated as unknown. The current attempt retains its metadata fallback even
+  when removed from the playlist; current-token metadata can refine that fallback
+  without restoring the removed occurrence. Future occurrences use their stored
+  metadata. Explicit metadata changes and discovery are reflected in subsequent
+  coherent publications.
+- The suffix follows the actual traversal cursor, including surviving historical
+  successors after backward navigation and excluding removed identities. Only the
+  remaining completion budget contributes; a reduced limit still waits for the
+  current EOF, and a non-looping playlist can finish before reaching its limit.
+  Recovery estimates assume the current candidate succeeds naturally, which
+  clears the recovery episode. Last-failure diagnostics are not a permanent filter.
+- Future complete loop cycles contribute their total without materializing or
+  iterating every repetition. A sequential partial cycle uses its configured
+  prefix; a shuffled partial cycle with unequal/unknown durations cannot be
+  predicted before the next permutation exists. Equal known durations make such
+  a prefix predictable. No random state is consumed by estimation. The arithmetic
+  is bounded by the current traversal and one configured cycle, not the limit.
+- Seeking already uses `Seek{position}` in media timeline units. The controller
+  does not optimistically change its playhead: the current-token backend status
+  notification reports the new actual position. The Player port now explicitly
+  documents position-change notifications, including seek acknowledgements. Old
+  playback-token notifications cannot affect timing. No periodic controller
+  polling, wall-clock extrapolation, or new thread is introduced; the real OBS
+  backend must provide position updates at a sensible cadence. A backend must
+  distinguish a genuinely zero duration from an unavailable duration.
+
+Four additional controller integration contracts cover seek/pause/live edits,
+limits and stale playhead updates, actual shuffled order and historical cursor
+navigation, and waiting/failure/retained-attempt metadata. Two isolated timing
+contracts exercise speed, limits, loop arithmetic, unknown/zero/unbounded values,
+clamping, rounding, equal-duration shuffle and overflow handling. The existing
+runtime publication test also checks coherent timing across a playlist edit and
+old-revision retention. All eleven dependency-free CTest targets pass. Qt and
+FFmpeg are unchanged and were not rebuilt here. The real OBS reporting cadence,
+GUI seek wiring, completion notification delivery, and explicitly classified live
+media durations remain future integration work.

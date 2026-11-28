@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 namespace playlist::playback {
@@ -119,7 +120,44 @@ ControllerSnapshot PlaybackController::snapshot() const {
             paused_by_visibility_,
             activation_pending_ && session_ != SessionState::active && has_pending_scan(),
             pending_discovery_,
-            discovery_errors_};
+            discovery_errors_,
+            timing()};
+}
+
+PlaybackTiming PlaybackController::timing() const {
+    using Duration = std::optional<Milliseconds>;
+    std::vector<Duration> suffix, cycle;
+    if (session_ == SessionState::active) {
+        // Index once rather than repeatedly scanning the playlist for each ID.
+        std::unordered_map<ItemId, Duration> durations;
+        durations.reserve(ids_.size());
+        const auto append = [&](const MediaItem& media) {
+            durations.emplace(media.id, media.metadata.duration);
+            if (policy_.loop)
+                cycle.push_back(media.metadata.duration);
+        };
+        for (const auto& entry : playlist_->entries()) {
+            if (const auto* media = std::get_if<MediaItem>(&entry))
+                append(*media);
+            else {
+                for (const auto& child : std::get<DirectoryEntry>(entry).children)
+                    append(child);
+            }
+        }
+        const auto current = order_.current();
+        const auto start = current ? order_.position_of(*current).value() + 1 : 0;
+        const auto& sequence = order_.sequence();
+        for (auto i = start; i < sequence.size(); ++i) {
+            if (const auto found = durations.find(sequence[i]); found != durations.end())
+                suffix.push_back(found->second);
+        }
+    }
+    auto remaining = policy_.item_limit;
+    if (remaining)
+        *remaining = *remaining > completed_items_ ? *remaining - completed_items_ : 0;
+    return calculate_timing({session_ == SessionState::active, session_ == SessionState::completed,
+                             status_, loaded_duration_, options_.speed_percent, suffix, cycle,
+                             policy_.loop, policy_.shuffle, remaining});
 }
 
 void PlaybackController::replace_playlist(Playlist playlist) {
@@ -136,6 +174,10 @@ void PlaybackController::replace_playlist(Playlist playlist) {
         order.reconcile(ids);
     }
     const auto previous = playlist_;
+    if (token_ && order_.current()) {
+        if (const auto index = next->index_of(*order_.current()))
+            loaded_duration_ = next->at(*index)->metadata.duration;
+    }
     playlist_ = std::move(next);
     ids_ = std::move(ids);
     order_ = std::move(order);
@@ -323,6 +365,7 @@ void PlaybackController::load(ItemId id) {
     session_ = SessionState::active;
     status_ = {};
     status_.state = PlayerState::loading;
+    loaded_duration_ = playlist_->at(*index)->metadata.duration;
     error_.clear();
     player_->load({*token_, playlist_->at(*index)->location, options_});
     // EOF or failure may already have been queued when deactivation paused us.
@@ -643,6 +686,10 @@ void PlaybackController::handle(const PlayerEvent& event) {
     } else if (const auto* discovered = std::get_if<MetadataDiscovered>(&event.data)) {
         const auto id = order_.current();
         const auto index = id ? playlist_->index_of(*id) : std::nullopt;
+        // The decoder may still be playing an occurrence removed from the list.
+        // Retain its duration for timing, without resurrecting its metadata.
+        if (discovered->metadata.duration)
+            loaded_duration_ = discovered->metadata.duration;
         if (index) {
             // Partial backend tags must not erase already discovered information.
             auto metadata = playlist_->at(*index)->metadata;

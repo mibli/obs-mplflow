@@ -2,6 +2,7 @@
 
 #include "application/discovery/discovery.hpp"
 #include "application/playback/player.hpp"
+#include "application/playback/timing.hpp"
 #include "core/item_id_allocator.hpp"
 #include "core/playback_order.hpp"
 
@@ -124,6 +125,7 @@ struct ControllerSnapshot {
     bool waiting_for_discovery;
     std::map<ItemId, std::uint64_t> pending_discovery;
     std::map<ItemId, std::string> discovery_errors;
+    PlaybackTiming timing;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -149,6 +151,7 @@ class PlaybackController final {
 
   private:
     using Message = std::variant<Command, PlayerEvent, discovery::Result>;
+    [[nodiscard]] PlaybackTiming timing() const;
     void enqueue(Message message);
     void handle(const Command& command);
     void handle(const PlayerEvent& event);
@@ -193,6 +196,8 @@ class PlaybackController final {
     std::optional<PlaybackToken> token_;
     SessionState session_ = SessionState::idle;
     PlayerStatus status_;
+    // Metadata fallback for the loaded occurrence, even after its removal.
+    std::optional<Milliseconds> loaded_duration_;
     std::string error_;
     std::string edit_error_;
     std::string policy_error_;

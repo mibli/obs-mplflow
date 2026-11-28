@@ -64,6 +64,8 @@ using EventSink = std::function<void(PlayerEvent)>;
 // PlaybackFailed is the diagnostic terminal event. If the backend also emits a
 // failed StateChanged, deliver the diagnostic first; either alone is terminal.
 // Positions and durations are media timeline values, not wall-clock time.
+// Backends emit token-tagged StateChanged snapshots for position changes,
+// including seeks, so published timing can update without querying the decoder.
 // The backend owns any synchronization needed to implement its own operations.
 class Player {
   public:

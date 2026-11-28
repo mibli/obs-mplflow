@@ -43,8 +43,10 @@ template <class Predicate> PublishedState await(ControllerRuntime& runtime, Pred
 void immutable_publication() {
     // Contract: readers retain complete old revisions while edits and backend
     // notifications produce coherent new revisions without reader-side mutation.
+    Metadata metadata;
+    metadata.duration = 12s;
     ControllerRuntime runtime(
-        make_controller({MediaItem{1, RemoteMedia{"https://example.invalid/a"}, {}}}));
+        make_controller({MediaItem{1, RemoteMedia{"https://example.invalid/a"}, metadata}}));
     const auto initial = runtime.snapshot();
     check(initial->revision == 0, "Initial publication exists before runtime returns");
     check(runtime.post(Start{}), "Start accepted");
@@ -55,6 +57,9 @@ void immutable_publication() {
     check(edited->state.order == std::vector<ItemId>{1, 2},
           "Order and playlist published together");
     check(edited->state.token == playing->state.token, "Edit retains decoder token");
+    check(playing->state.timing.session_remaining.value == 12s &&
+              edited->state.timing.session_remaining.kind == EstimateKind::unknown,
+          "Timing and playlist are published coherently; old timing remains valid");
     check(initial->state.playlist->size() == 1 && !initial->state.token, "Old revision unchanged");
     check(runtime.post(Stop{}), "Stop accepted");
     auto stopped = await(runtime, [](const auto& s) { return s.session == SessionState::stopped; });

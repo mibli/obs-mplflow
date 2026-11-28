@@ -667,6 +667,133 @@ void visibility_pending_eof() {
     check(f.player->status().state == PlayerState::playing, "Activation resumes replacement");
 }
 
+void timing_seek_and_edits() {
+    // Contract: decoder timeline wins over tags; seeking, pausing and removing
+    // the active occurrence do not invalidate its remaining time.
+    Fixture f;
+    Metadata a, b;
+    a.duration = 12s;
+    b.duration = 20s;
+    f.command(EditCommand{UpdateMetadata{1, a}});
+    f.command(EditCommand{UpdateMetadata{2, b}});
+    f.command(Start{});
+    check(f.controller.snapshot().timing.session_remaining.value == 32s, "Loading estimate");
+    f.player->ready(10s, true);
+    f.drain();
+    f.command(Seek{4s});
+    auto t = f.controller.snapshot().timing;
+    check(t.elapsed == 4s && t.duration == 10s && t.track_remaining.value == 6s &&
+              t.session_remaining.value == 26s,
+          "Seek changes both estimates");
+    f.command(Pause{});
+    f.player->advance(2s);
+    f.drain();
+    check(f.controller.snapshot().timing.session_remaining.value == 26s, "Pause freezes estimate");
+    f.command(EditCommand{RemoveEntry{1}});
+    check(f.controller.snapshot().timing.session_remaining.value == 26s,
+          "Removed active track still counts");
+    f.command(Resume{});
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().timing.session_remaining.value == 20s, "Next load uses tags");
+    f.player->ready(20s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().timing.session_remaining.value == 0ms, "Completed is zero");
+    f.command(Stop{});
+    check(f.controller.snapshot().timing.session_remaining.kind == EstimateKind::unavailable,
+          "Stopped is unavailable");
+}
+
+void timing_live_limit_and_stale_seek() {
+    Fixture f;
+    Metadata b;
+    b.duration = 20s;
+    f.command(EditCommand{UpdateMetadata{2, b}});
+    f.start();
+    const auto old = f.player->request()->token;
+    f.command(SetPlaybackPolicy{{false, false, 1}});
+    check(f.controller.snapshot().timing.session_remaining.value == 10s,
+          "Live limit truncates suffix");
+    f.command(Next{});
+    f.player->ready(20s, true);
+    f.drain();
+    f.player->deliver_delayed({old, StateChanged{{PlayerState::playing, 9s, 10s, true}}});
+    f.drain();
+    check(f.controller.snapshot().timing.elapsed == 0ms &&
+              f.controller.snapshot().timing.session_remaining.value == 20s,
+          "Old seek status cannot change current time");
+}
+
+void timing_shuffle_and_history() {
+    // Contract: use actual traversal, not configured order; moving backwards
+    // includes surviving historical successors, but never removed identities.
+    Fixture f;
+    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    const auto duration = [](ItemId id) {
+        return Milliseconds{static_cast<long long>(id) * 11000};
+    };
+    for (ItemId id = 1; id <= 3; ++id) {
+        Metadata metadata;
+        metadata.duration = duration(id);
+        f.command(EditCommand{UpdateMetadata{id, metadata}});
+    }
+    f.command(SetPlaybackPolicy{{true, false, 2}});
+    f.command(Start{});
+    const auto start = f.controller.snapshot();
+    check(start.timing.session_remaining.value ==
+              duration(start.order[0]) + duration(start.order[1]),
+          "Limit follows actual shuffle order");
+    f.command(Next{});
+    f.command(SetPlaybackPolicy{{true, false, std::nullopt}});
+    f.command(Previous{});
+    check(f.controller.snapshot().timing.session_remaining.value == 66s,
+          "History successors count after moving backwards");
+    f.command(EditCommand{RemoveEntry{start.order[1]}});
+    check(f.controller.snapshot().timing.session_remaining.value == 66s - duration(start.order[1]),
+          "Removed history is excluded from remaining time");
+}
+
+void timing_removed_metadata_and_waiting() {
+    // Contract: unknown metadata can become known during a retained attempt;
+    // waiting or failing is not natural completion.
+    Fixture f;
+    Metadata a, b;
+    a.duration = 10s;
+    b.duration = 20s;
+    f.command(EditCommand{UpdateMetadata{1, a}});
+    f.command(EditCommand{UpdateMetadata{2, b}});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::continue_playback, RestartBehavior::first_item, true}});
+    f.command(SetSourceActive{true});
+    auto state = f.controller.snapshot();
+    check(state.waiting_for_stream &&
+              state.timing.session_remaining.kind == EstimateKind::unavailable,
+          "Waiting is not an active countdown");
+    f.command(SetStreamingEstablished{true});
+    f.player->ready(std::nullopt, false);
+    f.drain();
+    check(f.controller.snapshot().timing.session_remaining.value == 30s,
+          "Metadata fallback on unknown backend duration");
+    f.command(EditCommand{RemoveEntry{1}});
+    check(f.controller.snapshot().timing.session_remaining.value == 30s,
+          "Fallback survives removal");
+    a.duration = 15s;
+    f.player->discover_metadata(a);
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.timing.session_remaining.value == 35s && !state.playlist->index_of(1),
+          "Late current-attempt duration updates timing without resurrecting item");
+    f.player->fail("First failed");
+    f.drain();
+    check(f.controller.snapshot().timing.session_remaining.value == 20s,
+          "Failure skips old duration");
+    f.player->fail("Second failed");
+    f.drain();
+    check(f.controller.snapshot().timing.session_remaining.kind == EstimateKind::unavailable,
+          "Failure is not a zero countdown");
+}
+
 } // namespace
 
 int main() {
@@ -675,6 +802,13 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"Timing follows actual shuffled traversal and surviving history",
+         timing_shuffle_and_history},
+        {"Timing retains removed metadata and distinguishes waiting and failure",
+         timing_removed_metadata_and_waiting},
+        {"Timing follows seeks, pause and live edits", timing_seek_and_edits},
+        {"Timing follows live limits and rejects obsolete positions",
+         timing_live_limit_and_stale_seek},
         {"Activation gate and continue behavior", activation_continue_and_gate},
         {"Activation cancellation and manual override",
          activation_cancellation_and_manual_override},
