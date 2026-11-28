@@ -428,3 +428,85 @@ Qt preview and FFmpeg integration are unchanged and were not rebuilt here.
   OBS compatibility, source release/checksums and packaging validation on Arch).
   Resolve project licensing, naming, release strategy and optional FFmpeg
   dependency handling before publishing the package. AUR publication is deferred.
+
+## v18: versioned source configuration and restart checkpoint
+
+`playlist-persistence` is an application-level target, independent of Qt, OBS,
+FFmpeg and any serialization library. `persistence::capture(ControllerSnapshot)`
+extracts a single coherent publication; `persistence::restore(Configuration,
+Player, Discovery)` validates and constructs a fresh controller. It does not
+activate playback. The controller snapshot now includes `player_options`.
+The optional restored current ID is a selection in a newly initialized order,
+not a restored playback session. Neither the old shuffle permutation nor its
+history is persisted. `first_item` ignores that selection when starting a session;
+`current_item` starts the selected occurrence from the beginning if still present.
+A missing target falls back to the ordinary fresh traversal. The checkpoint is
+the last selected/attempted surviving media occurrence, not necessarily a track
+that finished successfully. A detached playing occurrence is not persisted as a
+checkpoint. Seek-position restoration is deferred: it requires an explicit
+resume-position policy and a token-scoped seek after the backend is ready.
+
+The persistent configuration contains:
+
+- Configured entries in configured order, nonzero occurrence IDs, file paths or
+  URLs, directory paths and recursive flags, and cached directory child IDs/paths.
+- The identity allocator high-water mark, including IDs of removed occurrences.
+- Playback, lifecycle, player and refresh policies.
+- An optional last selected media ID.
+
+The child list is an **identity cache**, not verified availability. Startup scans
+always run again when a discovery adapter is supplied, even if refresh-on-track
+change is disabled and the source is inactive. The existing automatic activation
+barrier waits for directory scans (not metadata probes). Successful scans retain
+IDs only for surviving paths and remove missing children; newly found paths get
+fresh IDs. A failed scan retains the previous child list and exposes a discovery
+error, consistent with the normal refresh contract; playback may attempt cached
+paths and use bounded failure recovery. Explicit manual startup can use the
+currently available cache as before. No timestamps, staged results, metadata
+(including explicitly updated tags), diagnostics, runtime counters, active
+playback tokens, seek positions, source visibility or streaming flags are saved.
+Metadata probes run again. If user-authored metadata overrides become a feature,
+we must model them separately from discovered metadata before persisting them.
+
+`playlist-json-codec` is an optional Boost.JSON adapter (Boost >= 1.75 headers;
+compiled against 1.83 locally). The codec has no disk I/O. It converts between
+`Configuration` and UTF-8 JSON with a mandatory `schema_version` of 1. The schema
+uses tagged `file`, `url` and `directory` entries; directory children are file
+entries. IDs, the allocator high-water mark and finite completion limits are
+unsigned decimal strings, so 64-bit values survive JSON readers that use double
+precision numbers. Nullable values use JSON null. Policy enums use named strings.
+The codec rejects invalid JSON, unsupported versions, missing required fields,
+wrong types, invalid enum values, zero/duplicate occurrence IDs, invalid counters,
+nonplayable checkpoint IDs, zero speed/limit, relative local paths, embedded NUL
+locators and invalid UTF-8. Unknown fields in a supported version are ignored;
+there is no migration from earlier preview versions because they had no codec.
+Boost.JSON handles duplicate object keys with its parser's behavior; the codec
+validates the resulting object, not duplicate key spelling. A future schema
+migration must be explicit, not silently reinterpret an unsupported version.
+
+Paths are stored as native UTF-8 path strings. Absolute paths containing `..`
+are allowed and not resolved lexically, because symlinks can change their meaning.
+`~/` and relative paths are rejected by the persistence boundary; GUI/configuration
+inputs still need to enforce or explicitly resolve those before issuing commands.
+Cross-platform path remapping and non-UTF-8 POSIX filenames are not supported.
+The serializer validates its generated JSON before returning, so it will not emit
+invalid UTF-8. No filesystem checks are performed during validation.
+
+Build the optional JSON adapter with Boost headers installed (Arch: `boost`):
+
+```sh
+cmake -S . -B build-core -DBUILD_PREVIEW=OFF -DBUILD_METADATA_PROVIDER=OFF
+cmake --build build-core -j
+ctest --test-dir build-core -V
+```
+
+To build the typed persistence layer without any JSON dependency, additionally
+pass `-DBUILD_JSON_CODEC=OFF`. OBS may eventually map this same configuration to
+its `obs_data_t` settings rather than use the standalone JSON codec; this keeps
+storage ownership, save/load callbacks, error recovery and scene-collection
+migration outside the controller. No OBS settings writes are implemented yet.
+
+The persistence suite covers configuration capture/restore, detached current
+items, new allocator IDs, initial discovery with surviving/disappearing cached
+children, absolute path validation, JSON round trips including Unicode and
+maximum uint64 IDs, empty configuration, and rejection of malformed documents.

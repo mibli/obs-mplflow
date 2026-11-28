@@ -1,0 +1,268 @@
+#include "application/persistence/configuration.hpp"
+#include "support/mock_player.hpp"
+#ifdef PLAYLIST_HAVE_JSON
+#include "adapters/persistence/json_codec.hpp"
+#endif
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+
+using namespace playlist;
+using namespace playlist::playback;
+using namespace playlist::persistence;
+using namespace std::chrono_literals;
+using playlist::playback::testing::MockPlayer;
+namespace {
+void check(bool condition, const char* message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+template <class F> void rejects(F action) {
+    try {
+        action();
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("Expected invalid configuration rejection");
+}
+std::filesystem::path absolute(std::u8string_view suffix) {
+#ifdef _WIN32
+    return std::filesystem::path(u8"C:/") / std::filesystem::path(suffix);
+#else
+    return std::filesystem::path(u8"/") / std::filesystem::path(suffix);
+#endif
+}
+Configuration example() {
+    Metadata tags;
+    tags.title = "Not persisted";
+    tags.duration = 9s;
+    return {std::make_shared<const Playlist>(std::vector<Entry>{
+                MediaItem{1, LocalFile{absolute(u8"music/Żar.mp3")}, tags},
+                DirectoryEntry{2,
+                               absolute(u8"music/sub"),
+                               {{3, LocalFile{absolute(u8"music/sub/a.mp3")}, tags},
+                                {4, LocalFile{absolute(u8"music/sub/b.mp3")}, tags}},
+                               true},
+                MediaItem{5, RemoteMedia{"https://example.invalid/a?x=1&y=2"}, tags},
+                MediaItem{6, LocalFile{absolute(u8"music/Żar.mp3")}, tags}}),
+            100,
+            {true, true, 2},
+            {VisibilityBehavior::pause_when_inactive, RestartBehavior::current_item, true},
+            {true, true, 150},
+            {true},
+            4};
+}
+void drain(PlaybackController& controller) {
+    for (int i = 0; i < 100; ++i)
+        if (!controller.step())
+            return;
+    throw std::runtime_error("Controller did not drain");
+}
+class ManualDiscovery final : public discovery::Discovery {
+  public:
+    discovery::Sink sink;
+    std::vector<discovery::Request> requests;
+    void set_sink(discovery::Sink value) override {
+        sink = std::move(value);
+    }
+    void submit(discovery::Request request) override {
+        requests.push_back(std::move(request));
+    }
+    void cancel(ItemId) override {
+    }
+    void shutdown() noexcept override {
+        sink = {};
+    }
+    void scan(std::vector<std::filesystem::path> paths) {
+        const auto it = std::find_if(requests.begin(), requests.end(), [](const auto& request) {
+            return std::holds_alternative<discovery::Scan>(request.operation);
+        });
+        if (it == requests.end())
+            throw std::runtime_error("No scan requested");
+        sink({it->id, it->generation, std::move(paths)});
+    }
+};
+void capture_and_restore() {
+    // Contract: restore configuration and selection, never an old session or decoder.
+    auto cfg = example();
+    auto backend = std::make_unique<MockPlayer>();
+    auto* player = backend.get();
+    auto controller = restore(cfg, std::move(backend));
+    auto initial = controller->snapshot();
+    check(initial.session == SessionState::idle && !initial.token && !player->request(),
+          "Restore is not playback");
+    check(initial.current == 4 && initial.completed_items == 0 && !initial.source_active &&
+              !initial.streaming_established,
+          "Only selection restored");
+    check(initial.playlist->at(0)->metadata.title.empty(), "Direct restore discards metadata");
+    controller->post(Start{});
+    drain(*controller);
+    check(controller->snapshot().current == 4, "Current-item restart honors saved selection");
+    player->ready(9s, true);
+    player->advance(3s);
+    drain(*controller);
+    Metadata tags;
+    tags.title = "New tags";
+    tags.duration = 9s;
+    player->discover_metadata(tags);
+    drain(*controller);
+    auto saved = capture(controller->snapshot());
+    check(saved.last_item == 4 && saved.identity_high_water_mark == 100,
+          "Checkpoint and allocator captured");
+    check(saved.player.speed_percent == 150 && saved.player.hardware_decoding &&
+              saved.player.close_when_inactive,
+          "Decoder options captured");
+    check(saved.playlist->at(2)->metadata.title.empty() &&
+              !saved.playlist->at(2)->metadata.duration,
+          "No metadata in checkpoint");
+    check(controller->snapshot().playlist->at(2)->metadata.title == "New tags",
+          "Capture leaves live snapshot unchanged");
+    auto next = restore(saved, std::make_unique<MockPlayer>());
+    next->post(EditCommand{InsertMedia{0, LocalFile{absolute(u8"new.mp3")}}});
+    drain(*next);
+    check(next->snapshot().playlist->at(0)->id == 101,
+          "IDs continue beyond deleted historical identities");
+    controller->post(EditCommand{RemoveEntry{2}});
+    drain(*controller);
+    check(!capture(controller->snapshot()).last_item,
+          "Detached playing media is not a restorable checkpoint");
+}
+void refreshed_checkpoint() {
+    // Contract: cached child identities survive only if the new scan finds them.
+    for (bool survives : {true, false}) {
+        auto cfg = example();
+        cfg.playback.shuffle = false;
+        cfg.refresh.on_track_change = false;
+        auto backend = std::make_unique<MockPlayer>();
+        auto* player = backend.get();
+        auto work = std::make_unique<ManualDiscovery>();
+        auto* discovery = work.get();
+        auto controller = restore(cfg, std::move(backend), std::move(work));
+        check(discovery->requests.size() == 5, "Initial directory and local probes scheduled");
+        controller->post(SetStreamingEstablished{true});
+        controller->post(SetSourceActive{true});
+        drain(*controller);
+        check(!player->request() && controller->snapshot().waiting_for_discovery,
+              "Automatic activation waits for fresh scan");
+        std::vector<std::filesystem::path> paths{absolute(u8"music/sub/a.mp3"),
+                                                 absolute(u8"music/sub/new.mp3")};
+        if (survives)
+            paths.push_back(absolute(u8"music/sub/b.mp3"));
+        discovery->scan(std::move(paths));
+        drain(*controller);
+        const auto state = controller->snapshot();
+        check(state.current == (survives ? 4 : 1),
+              "Surviving checkpoint resumes, missing checkpoint starts fresh");
+        check(state.playlist->index_of(3).has_value(), "Existing child ID preserved");
+        check(state.playlist->index_of(4).has_value() == survives, "Disappeared child removed");
+        check(state.playlist->index_of(101).has_value(), "New child receives fresh ID");
+    }
+}
+void validation() {
+    auto cfg = example();
+    validate(cfg);
+    auto bad = cfg;
+    bad.identity_high_water_mark = 5;
+    rejects([&] { validate(bad); });
+    bad = cfg;
+    bad.last_item = 2;
+    rejects([&] { validate(bad); });
+    bad = cfg;
+    bad.playback.item_limit = 0;
+    rejects([&] { validate(bad); });
+    bad = cfg;
+    bad.player.speed_percent = 0;
+    rejects([&] { validate(bad); });
+    for (const auto* path : {"../music.mp3", "~/music.mp3", ""}) {
+        bad = cfg;
+        bad.last_item.reset();
+        bad.playlist =
+            std::make_shared<const Playlist>(std::vector<Entry>{MediaItem{1, LocalFile{path}, {}}});
+        rejects([&] { validate(bad); });
+    }
+    bad = cfg;
+    bad.last_item.reset();
+    bad.playlist = std::make_shared<const Playlist>(
+        std::vector<Entry>{MediaItem{1, LocalFile{absolute(u8"music/../a.mp3")}, {}}});
+    validate(bad);
+}
+#ifdef PLAYLIST_HAVE_JSON
+void roundtrip() {
+    auto cfg = example();
+    cfg.identity_high_water_mark = std::numeric_limits<ItemId>::max();
+    const auto text = json::serialize(cfg);
+    const auto loaded = json::deserialize(text);
+    check(json::serialize(loaded) == text, "Canonical round trip preserves all fields");
+    check(loaded.identity_high_water_mark == cfg.identity_high_water_mark,
+          "64-bit ID survives JSON");
+    check(loaded.playlist->size() == 5 && loaded.last_item == 4,
+          "Cached child identities and duplicate locators survive");
+    check(std::get<LocalFile>(loaded.playlist->at(0)->location).path == absolute(u8"music/Żar.mp3"),
+          "Unicode path survives");
+    check(loaded.playlist->at(0)->metadata.title.empty(), "Metadata excluded from JSON");
+    check(std::get<DirectoryEntry>(loaded.playlist->entries()[1]).recursive,
+          "Recursive configuration survives");
+    check(loaded.playback.shuffle && loaded.playback.loop && loaded.playback.item_limit == 2 &&
+              loaded.lifecycle.require_streaming && loaded.refresh.on_track_change &&
+              loaded.player.speed_percent == 150,
+          "All policy families survive");
+    Configuration empty;
+    empty.playlist = std::make_shared<const Playlist>();
+    const auto restored = json::deserialize(json::serialize(empty));
+    check(!restored.last_item && !restored.playback.item_limit && restored.playlist->size() == 0,
+          "Empty state and null options roundtrip");
+}
+void malformed() {
+    const auto text = json::serialize(example());
+    for (const auto* bad : {"", "{}", "null", "[]", "{bad"})
+        rejects([&] { (void)json::deserialize(bad); });
+    rejects([&] { (void)json::deserialize(text + "{}\n"); });
+    rejects([&] { (void)json::deserialize(text + "\xff"); });
+    auto change = [&](std::string_view from, std::string_view to) {
+        auto bad = text;
+        auto pos = bad.find(from);
+        check(pos != std::string::npos, "Test mutation target exists");
+        bad.replace(pos, from.size(), to);
+        rejects([&] { (void)json::deserialize(bad); });
+    };
+    change("\"schema_version\":1", "\"schema_version\":2");
+    change("\"last_item\":\"4\"", "\"last_item\":\"99\"");
+    change("\"id\":\"6\"", "\"id\":\"1\"");
+    change("\"id\":\"6\"", "\"id\":\"0\"");
+    change("\"identity_high_water_mark\":\"100\"",
+           "\"identity_high_water_mark\":\"18446744073709551616\"");
+    change("\"speed_percent\":150", "\"speed_percent\":-1");
+    change("\"item_limit\":\"2\"", "\"item_limit\":\"18446744073709551616\"");
+    change("\"shuffle\":true", "\"shuffle\":1");
+    change("\"visibility\":\"pause\"", "\"visibility\":\"unexpected\"");
+}
+#endif
+} // namespace
+int main() {
+    struct Test {
+        const char* name;
+        void (*run)();
+    };
+    const Test tests[] = {
+        {"Capture and restore only configuration and selection", capture_and_restore},
+        {"Fresh startup discovery validates cached checkpoint", refreshed_checkpoint},
+        {"Configuration validation and absolute path policy", validation},
+#ifdef PLAYLIST_HAVE_JSON
+        {"Versioned JSON round trip and lossless 64-bit IDs", roundtrip},
+        {"Invalid documents and versions are rejected", malformed},
+#endif
+    };
+    int failures = 0;
+    for (const auto& test : tests) {
+        try {
+            test.run();
+            std::cout << "PASS: " << test.name << '\n';
+        } catch (const std::exception& e) {
+            ++failures;
+            std::cerr << "FAIL: " << test.name << ": " << e.what() << '\n';
+        }
+    }
+    return failures == 0 ? 0 : 1;
+}

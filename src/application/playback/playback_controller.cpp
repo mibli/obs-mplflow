@@ -16,7 +16,8 @@ PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player
                                        std::optional<ItemId> restored_high_water_mark,
                                        PlaybackPolicy policy, LifecyclePolicy lifecycle,
                                        std::unique_ptr<discovery::Discovery> discovery,
-                                       RefreshPolicy refresh_policy)
+                                       RefreshPolicy refresh_policy,
+                                       std::optional<ItemId> restored_current)
     : playlist_(std::move(playlist)), player_(std::move(player)), options_(options),
       policy_(policy), lifecycle_(lifecycle), refresh_policy_(refresh_policy),
       discovery_(std::move(discovery)) {
@@ -39,6 +40,9 @@ PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player
     }
     allocator_ = ItemIdAllocator(restored_high_water_mark.value_or(maximum));
     order_.reset(ids_, policy_.shuffle);
+    if (restored_current && !order_.select(*restored_current)) {
+        throw std::invalid_argument("Restored current identity is not playable");
+    }
     // Constructor failure must also quiesce callbacks before members unwind.
     try {
         if (discovery_) {
@@ -129,7 +133,8 @@ ControllerSnapshot PlaybackController::snapshot() const {
             discovery_errors_,
             timing(),
             refresh_policy_,
-            std::move(staged)};
+            std::move(staged),
+            options_};
 }
 
 PlaybackTiming PlaybackController::timing() const {

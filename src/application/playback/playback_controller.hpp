@@ -137,6 +137,7 @@ struct ControllerSnapshot {
     PlaybackTiming timing;
     RefreshPolicy refresh_policy;
     std::vector<ItemId> staged_directory_refreshes;
+    PlayerOptions player_options;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -149,7 +150,8 @@ class PlaybackController final {
                        std::optional<ItemId> restored_high_water_mark = std::nullopt,
                        PlaybackPolicy policy = {}, LifecyclePolicy lifecycle = {},
                        std::unique_ptr<discovery::Discovery> discovery = {},
-                       RefreshPolicy refresh_policy = {});
+                       RefreshPolicy refresh_policy = {},
+                       std::optional<ItemId> restored_current = std::nullopt);
     ~PlaybackController();
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
