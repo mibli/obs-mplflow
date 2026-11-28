@@ -1,6 +1,6 @@
 #pragma once
+#include "core/item_id.hpp"
 #include <chrono>
-#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -9,8 +9,6 @@
 #include <vector>
 
 namespace playlist {
-// IDs are supplied by the owner; they identify occurrences, not paths.
-using ItemId = std::uint64_t;
 struct LocalFile {
     std::filesystem::path path;
 };

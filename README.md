@@ -58,3 +58,16 @@ Tests are named by contract, and each assertion has a diagnostic message. Use `c
 ## Third preview iteration
 
 The playlist manager and mock transport are separate windows. The transport is the primary window; its playlist button reopens the manager. OK closes the manager without rolling back live edits. Defaults resets playback settings only (not the playlist). There is no video preview. Playlist editing and transport use theme icons with Qt standard-icon fallbacks and accessible tooltips. Double-click playback is still available in the manager. Transport play/pause, stop, previous/next, simulated progress, seeking and elapsed/remaining time share the same mock state. Unknown-duration media cannot be seeked in the mock. Playback settings remain illustrative; the real traversal and OBS adapters are not connected. C++20 UTF-8 filesystem path construction replaces deprecated `u8path`.
+
+## Fourth iteration — PlaybackOrder
+
+The new standard-C++ traversal component accepts only unique, nonzero occurrence IDs in configured order. It retains a committed prefix independently of the movable cursor. Pending selection promotes the selected ID to the frontier, even when navigating backwards; historical selection merely moves the cursor. Removed committed IDs retain their positions but are skipped by navigation. The current ID can survive removal until the controller advances. `next()` does not wrap; the controller owns completion, looping, playback limits and decoder failure policy. `reconcile()` applies changes immediately when invoked; the future controller decides when to invoke it (e.g. at track boundaries for automatic directory refresh). A new member in shuffle mode reshuffles the pending suffix; removal alone preserves the surviving permutation. A configured reorder in shuffle mode does not change the permutation. No GUI wiring is changed in this iteration.
+
+The component is not internally synchronized. All mutations belong to the future controller; publish an immutable coherent playlist/traversal snapshot under a short lock. Do not retain references returned by `sequence()` across mutation. IDs supplied by the controller must remain stable and must not be recycled within a traversal. `current()` reports the cursor, not whether audio is actually playing.
+
+### Deferred tasks
+
+- Give the playlist manager modeless dialog window hints (`Qt::Dialog`, non-modal); verify floating behavior under tiling WMs such as i3 (WM policy ultimately decides).
+- Add a Filters button to the transport toolbar when integrating with OBS.
+- Connect the Qt model to the real traversal and controller; no GUI changes in this iteration.
+- Resolve limit accounting, natural completion, loop restart and failure exhaustion in the controller; directory scan/reconciliation and coherent snapshot publication remain to be implemented.
