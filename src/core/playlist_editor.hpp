@@ -24,7 +24,8 @@ namespace edit {
 [[nodiscard]] Playlist configure_media(const Playlist& playlist, ItemId entry_id,
                                        ItemId replacement_id, Location location);
 [[nodiscard]] Playlist configure_directory(const Playlist& playlist, ItemId entry_id,
-                                           ItemId replacement_id, std::filesystem::path path);
+                                           ItemId replacement_id, std::filesystem::path path,
+                                           std::optional<bool> recursive = std::nullopt);
 
 // Changing scan options preserves the directory and cached children until a scan succeeds.
 [[nodiscard]] Playlist set_directory_recursive(const Playlist& playlist, ItemId directory_id,

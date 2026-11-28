@@ -97,17 +97,22 @@ Playlist configure_media(const Playlist& playlist, ItemId entry_id, ItemId repla
 }
 
 Playlist configure_directory(const Playlist& playlist, ItemId entry_id, ItemId replacement_id,
-                             std::filesystem::path path) {
+                             std::filesystem::path path, std::optional<bool> recursive) {
     auto entries = playlist.entries();
     auto* directory = std::get_if<DirectoryEntry>(&entries[entry_index(entries, entry_id)]);
     if (!directory) {
         throw std::invalid_argument("Expected a directory entry");
     }
     if (directory->path == path) {
+        if (recursive && *recursive != directory->recursive) {
+            directory->recursive = *recursive;
+            return Playlist(std::move(entries));
+        }
         return playlist;
     }
     require_fresh_id(playlist, replacement_id);
-    *directory = DirectoryEntry{replacement_id, std::move(path), {}, directory->recursive};
+    *directory = DirectoryEntry{
+        replacement_id, std::move(path), {}, recursive.value_or(directory->recursive)};
     return Playlist(std::move(entries));
 }
 

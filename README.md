@@ -1,6 +1,6 @@
-# Playlist preview — v19 controller-backed Qt preview
+# Playlist preview — v21 controller-backed Qt preview
 
-A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin code is used. OBS decoding is not implemented yet; the preview uses a silent simulated player. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; the final v19 section describes current behavior.
+A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin code is used. OBS decoding is not implemented yet; the preview uses a silent simulated player. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
 
 ## Build on Manjaro / Arch
 
@@ -592,3 +592,61 @@ headers are also unavailable. The GUI needs a local build and smoke test before
 OBS integration. Filters toolbar integration, actual OBS media backend, native
 transport placement, completion notifications, AUR packaging and user-facing
 how-tos/timing documentation remain pending.
+
+## v20 — traversal corrections from interactive GUI testing
+
+This revision supersedes the earlier committed-prefix contract in sequential
+mode. Sequential traversal is always the configured flattened media order;
+selection and navigation move the cursor without promoting items. Configuration
+reorders immediately determine the current item's new neighbors. If the current
+item is removed, an internal detached cursor occupies a temporary gap after the
+number of its old predecessors that survive the edit. The gap is retired on
+navigation and excluded from the published sequential order, so visible order
+numbers remain contiguous. This also covers a replacement at the removed slot.
+
+The committed prefix is now specific to shuffle mode. Changing modes discards
+previous traversal history, while preserving the current identity, decoder
+attempt, position, pause intent and session completion count. Enabling shuffle
+starts a new permutation with the current occurrence at the frontier (or a
+fully shuffled, unselected sequence when there is no cursor); disabling shuffle
+restores the entire configured order and relocates the cursor by identity.
+Previously played items can become eligible again after a mode change. Unchanged
+shuffle mode still retains committed history across edits and metadata updates.
+
+Persistence restores the saved selection without changing sequential numbering.
+First-item restart begins at the top; current-item restart begins the saved item
+from zero if it survives initial discovery. Neither mode implicitly starts at
+the item following the saved checkpoint. No schema change is necessary.
+
+The completion limit deliberately continues to count natural EOFs, not manual
+skips or failed attempts. Manual navigation recalculates the remaining estimate
+from the new cursor and the remaining completion budget, so a countdown can jump
+up or down when the user skips a track. A non-looping playlist can finish before
+reaching the limit if the remaining traversal is exhausted. The GUI limit tooltip
+now explains the EOF-only semantics. Countdown how-tos should include this caveat.
+
+Regression coverage: later sequential selection, live reorder, detached cursor
+navigation, mode changes (including detached playback), preserved token and
+position, manual skip timing, restored checkpoint under both restart policies,
+and model order numbering. The Qt model test requires a Qt-enabled build.
+
+## v21 — directory configuration, explicit shuffle jumps and handoff
+
+Configure always prompts for recursion, defaulting to the existing directory setting.
+Cancel posts no change. A changed path and chosen recursion are one command; the
+replacement identity's first scan uses the chosen flag. Same-path configuration
+retains cached children and identity and requests a fresh manual scan.
+
+Explicit user selection now uses `PlaybackOrder::jump()`: selecting a historical
+shuffled item keeps the committed prefix through that item and releases/rebuilds
+the remaining suffix, which is shuffled again. Ordinary Previous/Next and internal
+`select()` retain history; pending explicit selection still promotes at the frontier.
+No guarantee against random repetition of a recently played song. Active session
+completion count is preserved, new decoder attempt receives a fresh token.
+Sequential selection is unchanged.
+
+Regression tests cover historical jump, controller selection accounting and directory
+replacement/same-path scan options. All 13 dependency-free CTest targets passed;
+10 modified C++ files formatted, second pass unchanged. Qt, FFmpeg and JSON-enabled
+v21 builds were not verified here. GUI validation and real OBS backend are next.
+See PROJECT_CONTEXT.txt and NEXT_PROMPT.txt for the self-contained handoff.

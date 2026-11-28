@@ -95,6 +95,7 @@ struct ConfigureMedia {
 struct ConfigureDirectory {
     ItemId id;
     std::filesystem::path path;
+    std::optional<bool> recursive = std::nullopt;
 };
 // Explicit, already-resolved edit. Supersedes any pending asynchronous scan.
 struct RefreshDirectory {
@@ -123,6 +124,7 @@ using Command = std::variant<Start, Stop, Next, Previous, Select, Pause, Resume,
 
 struct ControllerSnapshot {
     Snapshot playlist;
+    // Sequential numbering follows configuration; shuffled numbering follows traversal.
     std::vector<ItemId> order;
     std::optional<ItemId> current;
     std::optional<PlaybackToken> token;

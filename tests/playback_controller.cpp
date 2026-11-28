@@ -158,8 +158,8 @@ void failure_and_duplicate_terminal_events() {
 }
 
 void shuffle_policy_and_live_edits() {
-    // Contract: shuffle changes traversal, not configuration; active attempt and history survive
-    // mode changes and insertion. No test depends on a particular random permutation.
+    // Contract: shuffled edits preserve history; mode changes discard it while retaining
+    // the active decoder. No test depends on a particular random permutation.
     Fixture f;
     f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
     f.command(EditCommand{InsertMedia{3, LocalFile{"/music/d.mp3"}}});
@@ -180,18 +180,61 @@ void shuffle_policy_and_live_edits() {
     check(after.token == before.token, "Insertion does not reload decoder");
     f.command(SetPlaybackPolicy{PlaybackPolicy{false, false, std::nullopt}});
     after = f.controller.snapshot();
-    std::vector<ItemId> expected{before.order[0], before.order[1]};
-    for (auto id : {5u, 1u, 2u, 3u, 4u}) {
-        if (id != expected[0] && id != expected[1]) {
-            expected.push_back(id);
-        }
-    }
-    check(after.order == expected, "Disabling shuffle restores pending configured order");
+    const std::vector<ItemId> expected{5, 1, 2, 3, 4};
+    check(after.order == expected, "Disabling shuffle restores entire configured order");
+    check(after.current == before.current, "Mode change leaves current identity untouched");
     check(after.token == before.token, "Mode change leaves current attempt untouched");
     f.command(SetPlaybackPolicy{PlaybackPolicy{true, false, 0}});
     after = f.controller.snapshot();
     check(!after.policy.shuffle && !after.policy_error.empty() && after.order == expected,
           "Invalid limit rejects entire policy change");
+}
+
+void sequential_selection_limit_and_mode_changes() {
+    // Contract: a selected later item never changes sequential numbering; changing modes
+    // preserves the decoder, position, and completion count. Manual skip recalculates timing.
+    Fixture f;
+    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.command(EditCommand{InsertMedia{3, LocalFile{"/music/d.mp3"}}});
+    for (ItemId id = 1; id <= 4; ++id) {
+        Metadata metadata;
+        metadata.duration = Milliseconds{static_cast<long long>(id) * 10000};
+        f.command(EditCommand{UpdateMetadata{id, metadata}});
+    }
+    f.command(SetPlaybackPolicy{{false, false, 2}});
+    f.command(Select{2});
+    f.player->ready(20s, true);
+    f.command(Seek{5s});
+    const auto before = f.controller.snapshot();
+    check(before.order == std::vector<ItemId>{1, 2, 3, 4} && before.current == 2,
+          "Later selection preserves configured numbering");
+    check(before.timing.session_remaining.value == 45s, "Two completions estimated from cursor");
+    f.command(SetPlaybackPolicy{{true, false, 2}});
+    auto state = f.controller.snapshot();
+    check(state.order.front() == 2 && state.token == before.token && state.player.position == 5s,
+          "Enable shuffle preserves attempt and starts fresh permutation at current item");
+    f.command(SetPlaybackPolicy{{false, false, 2}});
+    state = f.controller.snapshot();
+    check(state.order == before.order && state.token == before.token && state.player.position == 5s,
+          "Disable shuffle restores configured order without seeking or loading");
+    f.command(Next{});
+    state = f.controller.snapshot();
+    check(state.current == 3 && state.completed_items == 0 &&
+              state.timing.session_remaining.value == 70s,
+          "Manual skip replaces the remaining completion candidates");
+    f.player->ready(30s, true);
+    f.player->finish();
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.current == 4 && state.completed_items == 1 &&
+              state.timing.session_remaining.value == 40s,
+          "First EOF after skip does not finish a two-completion session");
+    f.player->ready(40s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().session == SessionState::completed &&
+              f.controller.snapshot().completed_items == 2,
+          "Second natural completion ends session");
 }
 
 void loop_and_completion_limit() {
@@ -430,6 +473,8 @@ void edits_preserve_active_attempt() {
     f.command(EditCommand{RemoveEntry{1}});
     state = f.controller.snapshot();
     check(state.current == 1 && state.token == old.token, "Removed current finishes");
+    check(state.order == std::vector<ItemId>{2, 3},
+          "Sequential publication has no historical slots");
     f.player->finish();
     f.drain();
     check(f.controller.snapshot().current == 2, "EOF advances to surviving item");
@@ -725,6 +770,35 @@ void timing_live_limit_and_stale_seek() {
           "Old seek status cannot change current time");
 }
 
+void explicit_shuffle_jump() {
+    // Contract: double-clicking history releases the suffix without resetting the
+    // active session completion budget; Previous still follows established history.
+    Fixture f;
+    for (ItemId id = 3; id <= 7; ++id)
+        f.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/extra.mp3"}}});
+    f.command(SetPlaybackPolicy{{true, false, 5}});
+    f.start();
+    f.player->finish();
+    f.drain();
+    f.command(Next{});
+    f.command(Next{});
+    const auto before = f.controller.snapshot();
+    const auto favorite = before.order[1];
+    f.command(Select{favorite});
+    const auto after = f.controller.snapshot();
+    check(after.current == favorite && after.token != before.token && after.completed_items == 1,
+          "Explicit selection loads a fresh attempt and preserves completion count");
+    check(after.order[0] == before.order[0] && after.order[1] == favorite,
+          "Prefix through favorite retained");
+    auto sorted = after.order;
+    std::sort(sorted.begin(), sorted.end());
+    check(sorted == std::vector<ItemId>{1, 2, 3, 4, 5, 6, 7}, "No candidates lost or duplicated");
+    f.command(Previous{});
+    check(f.controller.snapshot().current == before.order[0], "Previous retains prefix");
+    f.command(Next{});
+    check(f.controller.snapshot().current == favorite, "Next follows retained prefix");
+}
+
 void timing_shuffle_and_history() {
     // Contract: use actual traversal, not configured order; moving backwards
     // includes surviving historical successors, but never removed identities.
@@ -851,6 +925,7 @@ int main() {
     const Test tests[] = {
         {"Queued append and attempt-scoped seek", queued_ui_commands},
         {"Next-load decoder options and mixed-speed estimates", next_load_options},
+        {"Explicit shuffled selection releases future history", explicit_shuffle_jump},
         {"Timing follows actual shuffled traversal and surviving history",
          timing_shuffle_and_history},
         {"Timing retains removed metadata and distinguishes waiting and failure",
@@ -867,6 +942,8 @@ int main() {
         {"Removed restart target and live gate policy", restart_removed_and_policy_change},
         {"Queued EOF inherits visibility pause", visibility_pending_eof},
         {"Shuffle policy and live edits preserve history", shuffle_policy_and_live_edits},
+        {"Sequential selection, skip timing and mode changes",
+         sequential_selection_limit_and_mode_changes},
         {"Loop and completion limit compose", loop_and_completion_limit},
         {"Shuffled limit and manual navigation", shuffled_limit_and_manual_navigation},
         {"Loop failure exhaustion is bounded across refresh",

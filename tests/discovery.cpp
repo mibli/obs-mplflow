@@ -468,6 +468,32 @@ void manual_boundary_commits() {
           "Previous commits ready scans and preserves history");
 }
 
+void directory_reconfiguration_options() {
+    // Contract: changing the locator and recursion is one edit; the first scan
+    // uses the new options. Same-locator edits retain identities and rescan.
+    Fixture f;
+    const auto old = f.latest_scan(1);
+    f.command(EditCommand{ConfigureDirectory{1, "/new-music", true}});
+    const auto state = f.controller.snapshot();
+    const auto directory = std::get<DirectoryEntry>(state.playlist->entries().front());
+    check(directory.id != 1 && directory.path == "/new-music" && directory.recursive,
+          "Replacement identity and options committed together");
+    const auto scan = f.latest_scan(directory.id);
+    check(std::get<Scan>(scan.operation).recursive && f.scan_count(directory.id) == 1,
+          "First replacement scan uses chosen recursion");
+    f.deliver(old, Paths{"/music/obsolete.mp3"});
+    f.deliver(scan, Paths{"/new-music/a.mp3"});
+    const auto child = f.controller.snapshot().playlist->at(0)->id;
+    f.command(EditCommand{ConfigureDirectory{directory.id, "/new-music", false}});
+    const auto updated =
+        std::get<DirectoryEntry>(f.controller.snapshot().playlist->entries().front());
+    check(updated.id == directory.id && !updated.recursive && updated.children.front().id == child,
+          "Same locator preserves cached identity and membership until scan succeeds");
+    check(!std::get<Scan>(f.latest_scan(directory.id).operation).recursive &&
+              f.scan_count(directory.id) == 2,
+          "Same-path configuration requests shallow scan");
+}
+
 void actual_worker() {
     // Contract: worker calls real resolver and publishes a result on its own thread.
     std::mutex mutex;
@@ -567,9 +593,10 @@ int main() {
         disable_releases_waiting_activation();
         failed_refresh_and_limit();
         manual_boundary_commits();
+        directory_reconfiguration_options();
         actual_worker();
         worker_coalesces();
-        std::cout << "PASS: fourteen discovery contracts\n";
+        std::cout << "PASS: fifteen discovery contracts\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

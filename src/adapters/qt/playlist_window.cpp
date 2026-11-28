@@ -111,6 +111,8 @@ class PlaylistWindow final : public QWidget {
         form->addRow(modes);
         limit_ = new QLineEdit(settings);
         limit_->setPlaceholderText("Unlimited (0)");
+        limit_->setToolTip(
+            "Counts natural track completions only; manual skips and failures do not count.");
         form->addRow("Completed track limit", limit_);
         visibility_ = new QComboBox(settings);
         visibility_->addItems({"Continue playback", "Pause when inactive",
@@ -367,7 +369,8 @@ class PlaylistWindow final : public QWidget {
             return;
         }
         limit_->setModified(false);
-        limit_->setToolTip(QString{});
+        limit_->setToolTip(
+            "Counts natural track completions only; manual skips and failures do not count.");
         post_setting(SetPlaybackPolicy{
             {shuffle_->isChecked(), loop_->isChecked(),
              limit ? std::optional<std::size_t>{static_cast<std::size_t>(limit)} : std::nullopt}});
@@ -548,16 +551,13 @@ class PlaylistWindow final : public QWidget {
                                                                 path_text(directory->path));
             if (path.isEmpty() || !local_path(path).is_absolute())
                 return;
-            if (local_path(path) != directory->path)
-                post(EditCommand{ConfigureDirectory{directory->id, local_path(path)}});
-            else {
-                const auto answer = QMessageBox::question(
-                    this, "Directory", "Include subdirectories?",
-                    QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
-                    directory->recursive ? QMessageBox::Yes : QMessageBox::No);
-                if (answer != QMessageBox::Cancel)
-                    post(RequestDirectoryScan{directory->id, answer == QMessageBox::Yes});
-            }
+            const auto answer =
+                QMessageBox::question(this, "Directory", "Include subdirectories?",
+                                      QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
+                                      directory->recursive ? QMessageBox::Yes : QMessageBox::No);
+            if (answer != QMessageBox::Cancel)
+                post(EditCommand{ConfigureDirectory{directory->id, local_path(path),
+                                                    answer == QMessageBox::Yes}});
         } else {
             const auto& media = std::get<MediaItem>(entry);
             if (const auto* local = std::get_if<LocalFile>(&media.location)) {

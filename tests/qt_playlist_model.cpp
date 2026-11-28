@@ -45,12 +45,24 @@ void model_contract() {
     controller.post(Select{3});
     drain();
     model.setState(controller.snapshot());
+    check(controller.snapshot().order == std::vector<ItemId>{1, 3},
+          "Sequential selection does not reorder display");
+    controller.post(SetPlaybackPolicy{{true, false, std::nullopt}});
+    drain();
+    model.setState(controller.snapshot());
     const auto order = controller.snapshot().order;
+    check(order == std::vector<ItemId>{3, 1}, "Shuffle commits current item only");
     for (std::size_t i = 0; i < order.size(); ++i) {
         const auto row = model.indexForId(order[i]);
         check(model.data(row, Qt::DisplayRole).toULongLong() == i + 1,
               "Traversal order, not configured order");
     }
+    controller.post(SetPlaybackPolicy{{false, false, std::nullopt}});
+    drain();
+    check(!model.setState(controller.snapshot()), "Mode change is nonstructural");
+    check(model.data(model.indexForId(1), Qt::DisplayRole).toULongLong() == 1 &&
+              model.data(model.indexForId(3), Qt::DisplayRole).toULongLong() == 2,
+          "Disabling shuffle restores configured numbering");
     controller.post(EditCommand{MoveEntry{2, 0}});
     drain();
     check(model.setState(controller.snapshot()) && !retained.isValid(),

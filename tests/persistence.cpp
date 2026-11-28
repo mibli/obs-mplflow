@@ -84,6 +84,27 @@ class ManualDiscovery final : public discovery::Discovery {
         sink({it->id, it->generation, std::move(paths)});
     }
 };
+void sequential_checkpoint_order() {
+    // Contract: restoring a later checkpoint does not change sequential numbering.
+    auto cfg = example();
+    cfg.playback.shuffle = false;
+    const std::vector<ItemId> expected{1, 3, 4, 5, 6};
+    for (const auto restart : {RestartBehavior::first_item, RestartBehavior::current_item}) {
+        cfg.lifecycle.restart = restart;
+        auto backend = std::make_unique<MockPlayer>();
+        auto controller = restore(cfg, std::move(backend));
+        const auto initial = controller->snapshot();
+        check(initial.current == 4 && initial.order == expected && !initial.token,
+              "Restore retains selection without rewriting sequential order");
+        controller->post(Start{});
+        drain(*controller);
+        const auto state = controller->snapshot();
+        check(state.current == (restart == RestartBehavior::first_item ? 1 : 4) &&
+                  state.order == expected,
+              "Restart policy selects intended occurrence without renumbering");
+    }
+}
+
 void capture_and_restore() {
     // Contract: restore configuration and selection, never an old session or decoder.
     auto cfg = example();
@@ -246,6 +267,7 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"Sequential restored checkpoint preserves configured order", sequential_checkpoint_order},
         {"Capture and restore only configuration and selection", capture_and_restore},
         {"Fresh startup discovery validates cached checkpoint", refreshed_checkpoint},
         {"Configuration validation and absolute path policy", validation},

@@ -111,7 +111,7 @@ ControllerSnapshot PlaybackController::snapshot() const {
     for (const auto& [id, paths] : staged_scans_)
         staged.push_back(id);
     return {playlist_,
-            order_.sequence(),
+            policy_.shuffle ? order_.sequence() : ids_,
             order_.current(),
             token_,
             session_,
@@ -209,6 +209,16 @@ void PlaybackController::replace_playlist(Playlist playlist, bool defer_empty_st
 
 void PlaybackController::handle_edit(const EditCommand& command) {
     try {
+        if (const auto* configure = std::get_if<ConfigureDirectory>(&command)) {
+            for (const auto& entry : playlist_->entries()) {
+                const auto* directory = std::get_if<DirectoryEntry>(&entry);
+                if (directory && directory->id == configure->id &&
+                    directory->path == configure->path) {
+                    request_manual_scan({configure->id, configure->recursive});
+                    return;
+                }
+            }
+        }
         auto next = std::visit(
             [this](const auto& action) -> Playlist {
                 using T = std::decay_t<decltype(action)>;
@@ -229,7 +239,7 @@ void PlaybackController::handle_edit(const EditCommand& command) {
                                                  action.location);
                 } else if constexpr (std::is_same_v<T, ConfigureDirectory>) {
                     return edit::configure_directory(*playlist_, action.id, allocator_.allocate(),
-                                                     action.path);
+                                                     action.path, action.recursive);
                 } else if constexpr (std::is_same_v<T, RefreshDirectory>) {
                     return edit::refresh_directory(*playlist_, action.id, action.paths,
                                                    [this] { return allocator_.allocate(); });
@@ -756,7 +766,7 @@ void PlaybackController::handle(const Command& command) {
                 if (!playlist_->index_of(action.id))
                     return;
                 commit_boundary_scans();
-                if (order_.select(action.id)) {
+                if (order_.jump(action.id)) {
                     begin_manual_navigation();
                     load(action.id);
                 }

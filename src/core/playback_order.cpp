@@ -44,8 +44,10 @@ void PlaybackOrder::reconcile(std::span<const ItemId> ids) {
     const bool added =
         std::any_of(ids.begin(), ids.end(), [&](ItemId id) { return !old.contains(id); });
     configured_.assign(ids.begin(), ids.end());
-    if (!shuffled_ || added) {
-        rebuild_pending(shuffled_);
+    if (!shuffled_) {
+        rebuild_sequential();
+    } else if (added) {
+        rebuild_pending(true);
     } else {
         // A removal alone does not disturb the surviving shuffled order.
         const auto start = sequence_.begin() + committed_;
@@ -68,11 +70,61 @@ void PlaybackOrder::rebuild_pending(bool reshuffle) {
     }
 }
 
-void PlaybackOrder::set_shuffle(bool enabled) {
-    if (shuffled_ != enabled) {
-        shuffled_ = enabled;
-        rebuild_pending(enabled);
+void PlaybackOrder::rebuild_sequential() {
+    const auto selected = current();
+    // If the current occurrence disappeared, retain just that cursor as a
+    // temporary gap after the surviving predecessors, not as playback history.
+    std::size_t gap = 0;
+    if (selected && !available(*selected)) {
+        const std::unordered_set<ItemId> surviving(configured_.begin(), configured_.end());
+        for (std::size_t i = 0; i < *cursor_; ++i) {
+            if (surviving.contains(sequence_[i]))
+                ++gap;
+        }
     }
+    sequence_ = configured_;
+    cursor_.reset();
+    committed_ = 0;
+    if (!selected)
+        return;
+    cursor_ = position_of(*selected);
+    if (!cursor_) {
+        sequence_.insert(sequence_.begin() + gap, *selected);
+        cursor_ = gap;
+    }
+}
+
+void PlaybackOrder::set_shuffle(bool enabled) {
+    if (shuffled_ == enabled)
+        return;
+    const auto selected = current();
+    shuffled_ = enabled;
+    if (!enabled) {
+        rebuild_sequential();
+        return;
+    }
+    // A mode change starts a new permutation, retaining only the current
+    // occurrence (even when detached), not the preceding sequential history.
+    sequence_ = configured_;
+    cursor_.reset();
+    committed_ = 0;
+    if (selected) {
+        std::erase(sequence_, *selected);
+        sequence_.insert(sequence_.begin(), *selected);
+        cursor_ = 0;
+        committed_ = 1;
+    }
+    std::shuffle(sequence_.begin() + committed_, sequence_.end(), random_);
+}
+
+void PlaybackOrder::select_sequential(std::size_t position) noexcept {
+    if (cursor_ && !available(sequence_[*cursor_])) {
+        const auto detached = *cursor_;
+        sequence_.erase(sequence_.begin() + detached);
+        if (detached < position)
+            --position;
+    }
+    cursor_ = position;
 }
 
 std::optional<ItemId> PlaybackOrder::current() const noexcept {
@@ -82,9 +134,14 @@ std::optional<ItemId> PlaybackOrder::current() const noexcept {
 std::optional<ItemId> PlaybackOrder::next() noexcept {
     for (auto i = cursor_ ? *cursor_ + 1 : 0; i < sequence_.size(); ++i) {
         if (available(sequence_[i])) {
-            cursor_ = i;
-            committed_ = std::max(committed_, i + 1);
-            return sequence_[i];
+            const auto id = sequence_[i];
+            if (shuffled_) {
+                cursor_ = i;
+                committed_ = std::max(committed_, i + 1);
+            } else {
+                select_sequential(i);
+            }
+            return id;
         }
     }
     return std::nullopt;
@@ -96,8 +153,12 @@ std::optional<ItemId> PlaybackOrder::previous() noexcept {
     }
     for (auto i = *cursor_; i > 0; --i) {
         if (available(sequence_[i - 1])) {
-            cursor_ = i - 1;
-            return sequence_[i - 1];
+            const auto id = sequence_[i - 1];
+            if (shuffled_)
+                cursor_ = i - 1;
+            else
+                select_sequential(i - 1);
+            return id;
         }
     }
     return std::nullopt;
@@ -108,7 +169,9 @@ bool PlaybackOrder::select(ItemId id) {
     if (!position || !available(id)) {
         return false;
     }
-    if (*position >= committed_) {
+    if (!shuffled_) {
+        select_sequential(*position);
+    } else if (*position >= committed_) {
         // Insert at the frontier, even if the user has navigated backwards into history.
         // The committed history must not be rewritten.
         std::rotate(sequence_.begin() + committed_, sequence_.begin() + *position,
@@ -116,6 +179,16 @@ bool PlaybackOrder::select(ItemId id) {
         cursor_ = committed_++;
     } else {
         cursor_ = *position;
+    }
+    return true;
+}
+
+bool PlaybackOrder::jump(ItemId id) {
+    if (!select(id))
+        return false;
+    if (shuffled_ && *cursor_ + 1 < committed_) {
+        committed_ = *cursor_ + 1;
+        rebuild_pending(true);
     }
     return true;
 }
