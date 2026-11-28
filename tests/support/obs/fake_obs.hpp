@@ -43,5 +43,6 @@ void set_module_available(bool available);
 void set_invalid_creation(bool invalid);
 void set_initialized(bool initialized);
 void before_duration(std::function<void()> action);
+void before_release(std::function<void()> action);
 
 } // namespace fake_obs

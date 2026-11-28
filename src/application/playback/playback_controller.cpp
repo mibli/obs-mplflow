@@ -17,10 +17,11 @@ PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player
                                        PlaybackPolicy policy, LifecyclePolicy lifecycle,
                                        std::unique_ptr<discovery::Discovery> discovery,
                                        RefreshPolicy refresh_policy,
-                                       std::optional<ItemId> restored_current)
+                                       std::optional<ItemId> restored_current,
+                                       UnverifiedEndPolicy unverified_end_policy)
     : playlist_(std::move(playlist)), player_(std::move(player)), options_(options),
       policy_(policy), lifecycle_(lifecycle), refresh_policy_(refresh_policy),
-      discovery_(std::move(discovery)) {
+      unverified_end_policy_(unverified_end_policy), discovery_(std::move(discovery)) {
     if (!playlist_ || !player_ || options_.speed_percent == 0) {
         throw std::invalid_argument("Controller requires playlist, player and nonzero speed");
     }
@@ -135,7 +136,9 @@ ControllerSnapshot PlaybackController::snapshot() const {
             refresh_policy_,
             std::move(staged),
             options_,
-            completed_fence_};
+            completed_fence_,
+            unverified_end_policy_,
+            unverified_completed_items_};
 }
 
 PlaybackTiming PlaybackController::timing() const {
@@ -496,6 +499,7 @@ void PlaybackController::stop(SessionState state) {
 
 void PlaybackController::reset_session() {
     completed_items_ = 0;
+    unverified_completed_items_ = 0;
     failure_candidates_.reset();
 }
 
@@ -532,8 +536,10 @@ void PlaybackController::complete() {
     commit_boundary_scans();
 }
 
-void PlaybackController::advance(bool natural) {
-    if (natural) {
+void PlaybackController::advance(AdvanceReason reason) {
+    const bool completed = reason != AdvanceReason::manual;
+    if (completed) {
+        // Unverified ends reach this path only under explicit integration policy.
         // Readiness alone is not success: a decoder may fail just after opening.
         if (const auto id = order_.current()) {
             failed_items_.erase(*id);
@@ -541,6 +547,8 @@ void PlaybackController::advance(bool natural) {
         failure_candidates_.reset();
         if (completed_items_ != std::numeric_limits<std::size_t>::max()) {
             ++completed_items_;
+            if (reason == AdvanceReason::unverified_end)
+                ++unverified_completed_items_;
         }
         if (policy_.item_limit && completed_items_ >= *policy_.item_limit) {
             complete();
@@ -556,7 +564,7 @@ void PlaybackController::advance(bool natural) {
     }
     if (id) {
         load(*id);
-    } else if (natural) {
+    } else if (completed) {
         complete();
     } else {
         stop(SessionState::stopped);
@@ -749,7 +757,7 @@ void PlaybackController::handle(const Command& command) {
                 stop(SessionState::stopped);
             } else if constexpr (std::is_same_v<T, Next>) {
                 begin_manual_navigation();
-                advance(false);
+                advance(AdvanceReason::manual);
             } else if constexpr (std::is_same_v<T, Previous>) {
                 // No navigation boundary if there is no previous surviving occurrence.
                 if (!staged_scans_.empty()) {
@@ -798,7 +806,13 @@ void PlaybackController::handle(const PlayerEvent& event) {
         status_ = changed->status;
         switch (status_.state) {
         case PlayerState::ended:
-            advance(true);
+            advance(AdvanceReason::eof);
+            break;
+        case PlayerState::ended_unverified:
+            if (unverified_end_policy_ == UnverifiedEndPolicy::accept)
+                advance(AdvanceReason::unverified_end);
+            else
+                handle_failure("Playback ended without a distinguishable EOF/error reason");
             break;
         case PlayerState::failed:
             handle_failure("Playback failed");

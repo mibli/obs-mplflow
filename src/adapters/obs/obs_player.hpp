@@ -7,7 +7,7 @@
 namespace playlist::obs {
 
 // Experimental OBS 32.2.2 Media Source adapter. See OBS_BACKEND.md for the
-// supported subset and the reason it cannot yet report authoritative EOF.
+// supported subset. Media Source can report unverified ends, not authoritative EOF.
 // Construct with an initialized OBS audio/video context; destroy before OBS
 // shutdown, outside OBS tick callbacks and the event sink. The Player owner
 // may run on its controller thread. OBS operations execute on the video tick,

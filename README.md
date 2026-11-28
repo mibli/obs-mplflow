@@ -1,6 +1,6 @@
 # Playlist preview — v21 controller-backed Qt preview
 
-A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin code is used. OBS decoding is not implemented yet; the preview uses a silent simulated player. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
+A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin implementation code is copied into this tree. The preview uses a silent simulated player; an experimental optional OBS Media Source adapter exists since v22, without parent source routing or plugin registration. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
 
 ## Build on Manjaro / Arch
 
@@ -667,3 +667,29 @@ limitations and next milestone.
 Verification: v21 baseline 13/13; v22 core-only and JSON-enabled core 14/14 each.
 Six new C++ files formatted using clangd, second pass unchanged. Real OBS-enabled
 configure blocked by missing SDK; Qt/FFmpeg and live OBS tests not performed.
+
+
+## v23 — distinguish unverified termination from EOF
+
+OBS 32.2.2 Media Source conflates natural end and failure; libmpv offers a better
+end reason but no straightforward equivalent of OBS-native per-source PCM routing.
+Retain stock Media Source. No additional dependency or duration-based EOF heuristic.
+`PlayerState::ended_unverified` represents termination after observed output evidence
+(nonempty audio or prior active video width); end before evidence and explicit
+ERROR/STOPPED still fail. Very short audio may end between ticks; prior video width
+is provisional and needs real-host verification. Last observed timeline is retained,
+source/token retired, duplicate and stale publication suppressed.
+
+`UnverifiedEndPolicy::reject` is the controller's default, preserving the natural
+EOF-only completion limit and bounded failure recovery. Explicit constructor opt-in
+`accept` counts an unverified end toward limits while recording the subset in
+`ControllerSnapshot::unverified_completed_items`. It can count midstream failures;
+no hidden opt-in, user-facing preference or persisted schema change. Future completion
+automation must preserve provenance. See [OBS_BACKEND.md](OBS_BACKEND.md) for precise
+contracts, upstream source analysis, alternatives and the local smoke-test plan.
+
+Verification: v23 core-only 14/14 CTest targets; 14 OBS adapter and 35 controller
+cases passed. JSON-enabled verification: 14/14 CTest targets passed (Boost 1.83). Nine modified C++ files
+formatted via clangd; second pass zero changes. Real OBS configure still blocked by
+missing matching SDK; live OBS, Qt/FFmpeg, Windows and TSan unverified. Parent routing
+and actual OBS source registration remain future work.

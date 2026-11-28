@@ -176,6 +176,20 @@ struct ObsPlayer::Impl {
             sink_({token, PlaybackFailed{std::move(message)}});
     }
 
+    void end_unverified(PlaybackToken token) {
+        // Preserve the last observed timeline, never sample the rewound source
+        // or manufacture an exact final position from estimated duration.
+        attempt_.reset();
+        std::lock_guard lock(mutex_);
+        if (token_ != token)
+            return;
+        token_.reset();
+        pending_ = {};
+        status_.state = PlayerState::ended_unverified;
+        status_.seekable = false;
+        publish_locked(token);
+    }
+
     std::optional<std::string> open(const LoadRequest& request) {
         const auto* local = std::get_if<LocalFile>(&request.location);
         if (!local)
@@ -271,14 +285,20 @@ struct ObsPlayer::Impl {
         const auto token = attempt.token;
         auto* source = attempt.source.get();
         const auto state = obs_source_media_get_state(source);
-        // The Media Source reports ENDED for both natural EOF and decoder
-        // errors. Never turn this ambiguous terminal event into a completion.
-        if (attempt.ended.load(std::memory_order_acquire) || state == OBS_MEDIA_STATE_ENDED) {
-            fail(token, "OBS media ended without a distinguishable EOF/error reason");
-            return;
-        }
+        // Explicit failure or unexpected stop takes precedence over an end signal.
         if (state == OBS_MEDIA_STATE_ERROR || state == OBS_MEDIA_STATE_STOPPED) {
             fail(token, "OBS media source stopped or failed unexpectedly");
+            return;
+        }
+        // Media Source conflates EOF and decoder failures. Preserve uncertainty
+        // after output evidence, including audio that starts and ends between ticks.
+        // A terminal video width may reflect a preloaded frame, so use only a
+        // readiness observation made on an earlier active sample for video.
+        if (attempt.ended.load(std::memory_order_acquire) || state == OBS_MEDIA_STATE_ENDED) {
+            if (attempt.ready || attempt.audio_seen.load(std::memory_order_acquire))
+                end_unverified(token);
+            else
+                fail(token, "OBS media ended before decoded output was observed");
             return;
         }
 

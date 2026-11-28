@@ -16,11 +16,15 @@
 namespace playlist::playback {
 
 enum class SessionState { idle, active, stopped, completed, failed };
+// Integration-time choice, deliberately not a persisted playlist preference.
+// Strict is the default; accepting ambiguous ends can count decoder failures.
+enum class UnverifiedEndPolicy { reject, accept };
 // Session policies are independent of decoder configuration.
 struct PlaybackPolicy {
     bool shuffle = false;
     bool loop = false;
-    // Number of natural EOFs per session. nullopt is unlimited; zero is invalid.
+    // Number of accepted completions per session. Strict mode counts only EOF.
+    // nullopt is unlimited; zero is invalid.
     std::optional<std::size_t> item_limit;
 };
 struct RefreshPolicy {
@@ -151,6 +155,9 @@ struct ControllerSnapshot {
     std::vector<ItemId> staged_directory_refreshes;
     PlayerOptions player_options;
     std::uint64_t completed_fence = 0;
+    UnverifiedEndPolicy unverified_end_policy = UnverifiedEndPolicy::reject;
+    // Subset of completed_items; never includes rejected ends, skips or failures.
+    std::size_t unverified_completed_items = 0;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -164,7 +171,8 @@ class PlaybackController final {
                        PlaybackPolicy policy = {}, LifecyclePolicy lifecycle = {},
                        std::unique_ptr<discovery::Discovery> discovery = {},
                        RefreshPolicy refresh_policy = {},
-                       std::optional<ItemId> restored_current = std::nullopt);
+                       std::optional<ItemId> restored_current = std::nullopt,
+                       UnverifiedEndPolicy unverified_end_policy = UnverifiedEndPolicy::reject);
     ~PlaybackController();
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
@@ -197,7 +205,8 @@ class PlaybackController final {
     void replace_playlist(Playlist playlist, bool defer_empty_stop = false);
     void load(ItemId id);
     void stop(SessionState state);
-    void advance(bool natural);
+    enum class AdvanceReason { manual, eof, unverified_end };
+    void advance(AdvanceReason reason);
     void fail(std::string error);
     void handle_failure(std::string error);
     void complete();
@@ -237,9 +246,11 @@ class PlaybackController final {
     std::string edit_error_;
     std::string policy_error_;
     std::size_t completed_items_ = 0;
+    std::size_t unverified_completed_items_ = 0;
+    const UnverifiedEndPolicy unverified_end_policy_;
     std::map<ItemId, std::string> failed_items_;
     // Frozen candidate set for one consecutive failure episode. New discoveries
-    // cannot extend it; successful EOF or manual navigation resets it.
+    // cannot extend it; accepted completion or manual navigation resets it.
     std::optional<std::unordered_set<ItemId>> failure_candidates_;
     std::unique_ptr<discovery::Discovery> discovery_;
     std::uint64_t discovery_generation_ = 0;

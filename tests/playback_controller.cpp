@@ -24,16 +24,19 @@ struct Fixture {
     MockPlayer* player;
     PlaybackController controller;
 
-    explicit Fixture(bool empty = false) : Fixture(std::make_unique<MockPlayer>(), empty) {
+    explicit Fixture(bool empty = false,
+                     UnverifiedEndPolicy unverified_end_policy = UnverifiedEndPolicy::reject)
+        : Fixture(std::make_unique<MockPlayer>(), empty, unverified_end_policy) {
     }
 
-    Fixture(std::unique_ptr<MockPlayer> backend, bool empty)
+    Fixture(std::unique_ptr<MockPlayer> backend, bool empty,
+            UnverifiedEndPolicy unverified_end_policy = UnverifiedEndPolicy::reject)
         : player(backend.get()),
           controller(std::make_shared<const Playlist>(
                          empty ? std::vector<Entry>{}
                                : std::vector<Entry>{MediaItem{1, LocalFile{"/music/a.mp3"}, {}},
                                                     MediaItem{2, LocalFile{"/music/b.mp3"}, {}}}),
-                     std::move(backend)) {
+                     std::move(backend), {}, {}, {}, {}, {}, {}, {}, unverified_end_policy) {
     }
 
     void drain() {
@@ -103,6 +106,87 @@ void stop_and_stale_events() {
     f.drain();
     check(f.controller.snapshot().current == 1, "Old EOF cannot advance replay of same item");
     check(f.controller.snapshot().player.state == PlayerState::playing, "Current status intact");
+}
+
+void unverified_completion_provenance() {
+    // Contract: verified and unverified completions are distinct. Acceptance
+    // is an integration-time choice; both count only under that explicit mode.
+    Fixture f{false, UnverifiedEndPolicy::accept};
+    f.command(SetPlaybackPolicy{{false, true, 3}});
+    f.start();
+    f.player->finish();
+    f.drain();
+    auto state = f.controller.snapshot();
+    check(state.current == 2 && state.completed_items == 1 && state.unverified_completed_items == 0,
+          "Confirmed EOF counts without increasing the unverified subset");
+    const auto second = *state.token;
+    f.player->ready(std::nullopt, false);
+    f.player->deliver_delayed({second, StateChanged{PlayerStatus{PlayerState::ended_unverified}}});
+    f.player->deliver_delayed({second, StateChanged{PlayerStatus{PlayerState::ended_unverified}}});
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.current == 1 && state.completed_items == 2 &&
+              state.unverified_completed_items == 1 && state.token != second,
+          "Accepted unverified end advances and counts exactly once, including across loop");
+    const auto third = *state.token;
+    f.command(Next{});
+    f.player->deliver_delayed({third, StateChanged{PlayerStatus{PlayerState::ended_unverified}}});
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.current == 2 && state.completed_items == 2 && state.unverified_completed_items == 1,
+          "Manual skip and obsolete end do not change either counter");
+    f.player->ready(10s, true);
+    f.player->fail("Explicit failure");
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.current == 1 && state.completed_items == 2 &&
+              state.unverified_completed_items == 1 && state.failed_items.contains(2),
+          "Explicit failures remain failures even under acceptance policy");
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.session == SessionState::completed && state.completed_items == 3 &&
+              state.unverified_completed_items == 1 && state.player.state == PlayerState::ended &&
+              state.unverified_end_policy == UnverifiedEndPolicy::accept,
+          "Final confirmed EOF retains the earlier unverified provenance");
+    f.command(Start{});
+    state = f.controller.snapshot();
+    check(state.completed_items == 0 && state.unverified_completed_items == 0 &&
+              state.unverified_end_policy == UnverifiedEndPolicy::accept,
+          "New session resets both counters, not the integration policy");
+    const auto restarted = *state.token;
+    f.controller.post(Stop{});
+    f.player->deliver_delayed(
+        {restarted, StateChanged{PlayerStatus{PlayerState::ended_unverified}}});
+    f.drain();
+    state = f.controller.snapshot();
+    check(state.session == SessionState::stopped && state.completed_items == 0 &&
+              state.unverified_completed_items == 0,
+          "Queued manual stop wins over later unverified end");
+}
+
+void rejected_unverified_ends_are_bounded_failures() {
+    // Contract: strict handling is the default even when looping with an item
+    // limit. Readiness plus repeated ambiguous ends must not create a retry loop.
+    Fixture f;
+    f.command(SetPlaybackPolicy{{false, true, 1}});
+    f.start();
+    for (ItemId expected : {ItemId{1}, ItemId{2}}) {
+        const auto state = f.controller.snapshot();
+        check(state.current == expected && state.completed_items == 0 &&
+                  state.unverified_completed_items == 0,
+              "Only an untried failure candidate may be loaded");
+        f.player->ready(10s, true);
+        f.player->deliver_delayed(
+            {*state.token, StateChanged{PlayerStatus{PlayerState::ended_unverified}}});
+        f.drain();
+    }
+    const auto state = f.controller.snapshot();
+    check(state.session == SessionState::failed && !state.token && state.completed_items == 0 &&
+              state.unverified_completed_items == 0 && state.failed_items.size() == 2 &&
+              state.unverified_end_policy == UnverifiedEndPolicy::reject,
+          "All unverified ends remain bounded failures in the default policy");
 }
 
 void selection_and_transport() {
@@ -959,6 +1043,10 @@ int main() {
         {"Refresh, invalid edits and empty playlist behavior", refresh_and_invalid_edits},
         {"Restored identity allocator respects high-water mark", restored_allocator},
         {"Natural playback advances and completes exactly once", start_and_natural_completion},
+        {"Accepted unverified completions retain session provenance",
+         unverified_completion_provenance},
+        {"Default rejection of unverified ends has bounded failure recovery",
+         rejected_unverified_ends_are_bounded_failures},
         {"Stop invalidates the attempt and rejects late EOF", stop_and_stale_events},
         {"Selection, history and transport remain independent", selection_and_transport},
         {"Failure and duplicate terminal notifications are one outcome",

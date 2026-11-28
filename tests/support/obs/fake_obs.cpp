@@ -33,6 +33,7 @@ bool initialized = true;
 int settings_count = 0;
 int errors = 0;
 std::function<void()> duration_hook;
+std::function<void()> release_hook;
 audio_output audio_context;
 video_output video_context;
 } // namespace
@@ -47,6 +48,7 @@ void reset() {
     settings_count = 0;
     errors = 0;
     duration_hook = {};
+    release_hook = {};
 }
 void tick() {
     std::lock_guard lock(tick_mutex);
@@ -91,6 +93,9 @@ void set_initialized(bool value) {
 }
 void before_duration(std::function<void()> action) {
     duration_hook = std::move(action);
+}
+void before_release(std::function<void()> action) {
+    release_hook = std::move(action);
 }
 } // namespace fake_obs
 
@@ -143,6 +148,10 @@ obs_source_t* obs_source_create_private(const char*, const char*, obs_data_t* se
 void obs_source_release(obs_source_t* source) {
     source->view.disconnected_before_release = !source->signals.callback && !source->audio;
     ++source->view.releases;
+    if (release_hook) {
+        auto hook = std::exchange(release_hook, {});
+        hook();
+    }
 }
 bool obs_obj_invalid(void* obj) {
     return static_cast<obs_source*>(obj)->invalid;

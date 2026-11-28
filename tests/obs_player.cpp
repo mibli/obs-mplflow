@@ -2,6 +2,7 @@
 #include "application/playback/playback_controller.hpp"
 #include "support/obs/fake_obs.hpp"
 
+#include <algorithm>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
@@ -41,6 +42,20 @@ struct Fixture {
         source.position = position.count();
         fake_obs::audio(index);
         fake_obs::tick();
+    }
+
+    void unverified(PlaybackToken token, std::optional<Milliseconds> position,
+                    std::optional<Milliseconds> duration) const {
+        const auto status = player.status();
+        check(status.state == PlayerState::ended_unverified && !status.seekable &&
+                  status.position == position && status.duration == duration,
+              "Unverified end retains observed timeline and disables seek");
+        const auto* changed = std::get_if<StateChanged>(&events.back().data);
+        check(events.back().token == token && changed &&
+                  changed->status.state == PlayerState::ended_unverified &&
+                  changed->status.position == position && changed->status.duration == duration &&
+                  !changed->status.seekable,
+              "Unverified terminal event preserves attempt identity and evidence");
     }
 
     void failed(PlaybackToken token) const {
@@ -166,42 +181,129 @@ void stale_sample() {
           "Replacement samples carry their own token");
 }
 
-void conservative_terminal_and_timeout() {
-    // Contract: OBS 32.2.2 collapses errors and EOF into media_ended. Even a
-    // played file at its reported duration must not advance the EOF counter.
+void unverified_terminal_preserves_timeline() {
+    // Contract: reported duration is not a completion threshold. The backend
+    // must preserve uncertainty and not sample the source after it rewinds.
     Fixture f;
     f.load(1);
-    f.ready(0, 8s, 8s);
+    f.ready(0, 8s, 2s);
+    fake_obs::source(0).position = 0;
+    fake_obs::source(0).duration = 0;
     fake_obs::ended(0);
     fake_obs::tick();
-    f.failed(1);
+    f.unverified(1, 2s, 8s);
+    check(fake_obs::source(0).releases == 1, "Terminal attempt is retired immediately");
     const auto count = f.events.size();
     fake_obs::ended(0);
     fake_obs::tick();
-    check(f.events.size() == count, "Terminal diagnostic is delivered at most once");
+    check(f.events.size() == count, "Terminal observation is delivered at most once");
+
     f.load(2);
+    f.ready(1, 8s, 8s);
+    fake_obs::source(1).position = 11'000;
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::playing && f.player.status().position == 11s,
+          "An underestimated duration does not end playback");
     fake_obs::source(1).state = OBS_MEDIA_STATE_ENDED;
     fake_obs::tick();
+    f.unverified(2, 11s, 8s);
+}
+
+void short_audio_and_video_ends() {
+    // Contract: a short audio file may start and finish between video ticks.
+    // Only actual audio observations or earlier active video evidence qualify.
+    Fixture f;
+    f.load(1);
+    fake_obs::source(0).state = OBS_MEDIA_STATE_ENDED;
+    fake_obs::audio(0);
+    fake_obs::ended(0);
+    fake_obs::tick();
+    f.unverified(1, {}, {});
+
+    f.load(2);
+    fake_obs::source(1).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::source(1).width = 1920;
+    fake_obs::source(1).position = -1;
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::playing, "Video readiness observed");
+    fake_obs::source(1).width = 0;
+    fake_obs::source(1).state = OBS_MEDIA_STATE_ENDED;
+    fake_obs::tick();
+    f.unverified(2, {}, {});
+}
+
+void terminal_before_output_and_explicit_failures() {
+    // Contract: no output means failure, even with an optimistic PLAYING state,
+    // a final-looking timeline, or video dimensions only observed after end.
+    Fixture f;
+    f.load(1);
+    fake_obs::source(0).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::source(0).duration = 8000;
+    fake_obs::source(0).position = 8000;
+    fake_obs::audio(0, 0);
+    fake_obs::ended(0);
+    fake_obs::tick();
+    f.failed(1);
+    f.load(2);
+    fake_obs::source(1).state = OBS_MEDIA_STATE_ENDED;
+    fake_obs::source(1).width = 1920;
+    fake_obs::tick();
     f.failed(2);
+    // Explicit error/stop wins over ambiguous end even after observed output.
     f.load(3);
-    fake_obs::source(2).state = OBS_MEDIA_STATE_PLAYING;
+    f.ready(2);
+    fake_obs::source(2).state = OBS_MEDIA_STATE_ERROR;
+    fake_obs::ended(2);
+    fake_obs::tick();
+    f.failed(3);
+    f.load(4);
+    f.ready(3);
+    fake_obs::source(3).state = OBS_MEDIA_STATE_STOPPED;
+    fake_obs::ended(3);
+    fake_obs::tick();
+    f.failed(4);
+}
+
+void bounded_opening_timeout() {
+    Fixture f;
+    f.load(1);
+    fake_obs::source(0).state = OBS_MEDIA_STATE_PLAYING;
     f.now += 4999ms;
     fake_obs::tick();
     check(f.player.status().state == PlayerState::loading, "Opening deadline not reached");
     f.now += 1ms;
     fake_obs::tick();
-    f.failed(3);
+    f.failed(1);
     check(std::get<PlaybackFailed>(f.events.back().data).message.find("timed out") !=
               std::string::npos,
           "Silent decoder produces a bounded opening failure while ticks run");
-    f.load(4);
-    fake_obs::source(3).state = OBS_MEDIA_STATE_ERROR;
+}
+
+void stale_terminal_publication() {
+    // Contract: a replacement that arrives during terminal source release wins;
+    // old evidence cannot overwrite the new load or be relabelled with its token.
+    Fixture f;
+    f.load(1);
+    f.ready(0);
+    fake_obs::ended(0);
+    fake_obs::before_release([&] { f.player.load({2, LocalFile{"/music/track.flac"}, {}}); });
     fake_obs::tick();
-    f.failed(4);
-    f.load(5);
-    fake_obs::source(4).state = OBS_MEDIA_STATE_STOPPED;
+    check(f.player.status().state == PlayerState::loading && f.events.back().token == 2,
+          "Replacement loading status survives terminal cleanup");
+    check(std::none_of(f.events.begin(), f.events.end(),
+                       [](const PlayerEvent& event) {
+                           const auto* changed = std::get_if<StateChanged>(&event.data);
+                           return changed && changed->status.state == PlayerState::ended_unverified;
+                       }),
+          "No obsolete unverified end was published");
     fake_obs::tick();
-    f.failed(5);
+    f.ready(1);
+    fake_obs::ended(1);
+    fake_obs::before_release([&] { f.player.stop(); });
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::stopped &&
+              std::get<StateChanged>(f.events.back().data).status.state == PlayerState::stopped,
+          "Stop during terminal cleanup wins over old observation");
 }
 
 void unsupported_and_invalid_loads() {
@@ -252,12 +354,12 @@ void independent_instances_and_unknown_duration() {
     const auto count = a.events.size();
     fake_obs::ended(0);
     fake_obs::tick();
-    check(a.events.size() == count && a.player.status().state == PlayerState::failed &&
+    check(a.events.size() == count && a.player.status().state == PlayerState::ended_unverified &&
               b.player.status().state == PlayerState::loading,
           "Detached sink and independent second instance are unaffected by terminal callback");
 }
 
-void controller_never_counts_ambiguous_end() {
+void controller_rejects_unverified_end_by_default() {
     // Contract: use the real application controller with the concrete adapter;
     // an ambiguous libobs terminal observation cannot complete a session.
     auto player = std::make_unique<ObsPlayer>();
@@ -281,8 +383,57 @@ void controller_never_counts_ambiguous_end() {
     fake_obs::tick();
     drain();
     const auto state = controller.snapshot();
-    check(state.session == SessionState::failed && state.completed_items == 0,
-          "Ambiguous end is failure, not an item-limit completion");
+    check(state.session == SessionState::failed && state.completed_items == 0 &&
+              state.unverified_completed_items == 0 &&
+              state.unverified_end_policy == UnverifiedEndPolicy::reject &&
+              state.failed_items.contains(1),
+          "Default policy treats an unverified end as failure, not completion");
+}
+
+void controller_accepts_unverified_end_only_when_enabled() {
+    // Contract: the production adapter supplies evidence, the application
+    // explicitly decides whether that evidence can satisfy a completion limit.
+    auto player = std::make_unique<ObsPlayer>();
+    auto playlist = std::make_shared<const Playlist>(std::vector<Entry>{
+        MediaItem{1, LocalFile{"/music/a.wav"}, {}}, MediaItem{2, LocalFile{"/music/b.wav"}, {}}});
+    PlaybackController controller{
+        playlist, std::move(player),          {}, {}, {false, true, 1}, {}, {}, {},
+        {},       UnverifiedEndPolicy::accept};
+    const auto drain = [&] {
+        for (int i = 0; i < 100; ++i) {
+            if (!controller.step())
+                return;
+        }
+        throw std::runtime_error("Queue failed to become idle");
+    };
+    controller.post(Start{});
+    drain();
+    fake_obs::tick();
+    // A real open failure must still be skipped even in permissive mode.
+    fake_obs::ended(0);
+    fake_obs::tick();
+    drain();
+    auto state = controller.snapshot();
+    check(state.session == SessionState::active && state.current == 2 &&
+              state.completed_items == 0 && state.failed_items.contains(1),
+          "Opening failure neither counts nor satisfies the completion limit");
+    fake_obs::tick();
+    fake_obs::source(1).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::source(1).position = -1;
+    fake_obs::audio(1);
+    fake_obs::tick();
+    drain();
+    fake_obs::ended(1);
+    fake_obs::tick();
+    drain();
+    state = controller.snapshot();
+    check(state.session == SessionState::completed && !state.token && state.completed_items == 1 &&
+              state.unverified_completed_items == 1 &&
+              state.unverified_end_policy == UnverifiedEndPolicy::accept &&
+              state.player.state == PlayerState::ended_unverified,
+          "Explicit acceptance satisfies limit without falsely labelling end as confirmed EOF");
+    fake_obs::tick();
+    check(fake_obs::source_count() == 2, "Completion limit wins over looping");
 }
 
 void detach_quiesces_sink() {
@@ -356,10 +507,20 @@ int main() {
         {"Deferred load, readiness, options and observed transport", load_and_transport},
         {"Manual stop and replacement retire the original attempt", retirement_and_replacement},
         {"An in-flight sample cannot replace a newer token", stale_sample},
-        {"Ambiguous terminal states and bounded opening", conservative_terminal_and_timeout},
+        {"Unverified terminal observations preserve the observed timeline",
+         unverified_terminal_preserves_timeline},
+        {"Short audio and video-only unverified ends", short_audio_and_video_ends},
+        {"End before output, explicit errors and unexpected stop remain failures",
+         terminal_before_output_and_explicit_failures},
+        {"Bounded opening timeout", bounded_opening_timeout},
+        {"Replacement or stop during terminal cleanup suppresses stale publication",
+         stale_terminal_publication},
         {"Unsupported requests and invalid source allocation", unsupported_and_invalid_loads},
         {"Independent instances and unknown timeline", independent_instances_and_unknown_duration},
-        {"Controller never counts an ambiguous OBS end", controller_never_counts_ambiguous_end},
+        {"Controller rejects unverified OBS ends by default",
+         controller_rejects_unverified_end_by_default},
+        {"Controller accepts unverified OBS ends only under explicit policy",
+         controller_accepts_unverified_end_only_when_enabled},
         {"Sink detachment quiesces in-flight delivery", detach_quiesces_sink},
         {"Initialized host is a construction precondition", requires_host_context},
     };
