@@ -13,9 +13,9 @@ namespace playlist::playback {
 PlaybackController::PlaybackController(Snapshot playlist, std::unique_ptr<Player> player,
                                        PlayerOptions options,
                                        std::optional<ItemId> restored_high_water_mark,
-                                       PlaybackPolicy policy)
+                                       PlaybackPolicy policy, LifecyclePolicy lifecycle)
     : playlist_(std::move(playlist)), player_(std::move(player)), options_(options),
-      policy_(policy) {
+      policy_(policy), lifecycle_(lifecycle) {
     if (!playlist_ || !player_ || options_.speed_percent == 0) {
         throw std::invalid_argument("Controller requires playlist, player and nonzero speed");
     }
@@ -67,11 +67,24 @@ bool PlaybackController::step() {
 }
 
 ControllerSnapshot PlaybackController::snapshot() const {
-    return {playlist_,    order_.sequence(), order_.current(),
-            token_,       session_,          status_,
-            error_,       edit_error_,       allocator_.high_water_mark(),
-            policy_,      completed_items_,  failed_items_,
-            policy_error_};
+    return {playlist_,
+            order_.sequence(),
+            order_.current(),
+            token_,
+            session_,
+            status_,
+            error_,
+            edit_error_,
+            allocator_.high_water_mark(),
+            policy_,
+            completed_items_,
+            failed_items_,
+            policy_error_,
+            lifecycle_,
+            source_active_,
+            streaming_established_,
+            activation_pending_ && lifecycle_.require_streaming && !streaming_established_,
+            paused_by_visibility_};
 }
 
 void PlaybackController::replace_playlist(Playlist playlist) {
@@ -156,9 +169,15 @@ void PlaybackController::load(ItemId id) {
     status_.state = PlayerState::loading;
     error_.clear();
     player_->load({*token_, playlist_->at(*index)->location, options_});
+    // EOF or failure may already have been queued when deactivation paused us.
+    // Any replacement load must inherit the outstanding pause intent.
+    if (paused_by_visibility_ || manual_pause_) {
+        player_->pause();
+    }
 }
 
 void PlaybackController::stop(SessionState state) {
+    cancel_automatic_intent();
     // Invalidate before calling the backend: stop may synchronously emit events.
     token_.reset();
     failure_candidates_.reset();
@@ -175,6 +194,7 @@ void PlaybackController::reset_session() {
 }
 
 void PlaybackController::begin_manual_navigation() {
+    cancel_automatic_intent();
     // An explicit successful navigation is a new failure-recovery boundary.
     if (session_ != SessionState::active) {
         reset_session();
@@ -198,6 +218,7 @@ void PlaybackController::set_policy(PlaybackPolicy policy) {
 }
 
 void PlaybackController::complete() {
+    cancel_automatic_intent();
     token_.reset();
     failure_candidates_.reset();
     session_ = SessionState::completed;
@@ -284,6 +305,7 @@ void PlaybackController::handle_failure(std::string error) {
 }
 
 void PlaybackController::fail(std::string error) {
+    cancel_automatic_intent();
     token_.reset();
     failure_candidates_.reset();
     session_ = SessionState::failed;
@@ -291,6 +313,78 @@ void PlaybackController::fail(std::string error) {
     status_.seekable = false;
     error_ = std::move(error);
     player_->stop();
+}
+
+void PlaybackController::cancel_automatic_intent() {
+    activation_pending_ = false;
+    paused_by_visibility_ = false;
+    manual_pause_ = false;
+}
+
+void PlaybackController::start_session() {
+    if (session_ == SessionState::active) {
+        return;
+    }
+    reset_session();
+    const auto current = order_.current();
+    // Restart current preserves the traversal and selection if still resolvable.
+    // Otherwise initialize a fresh traversal using the configured shuffle policy.
+    if (lifecycle_.restart == RestartBehavior::current_item && current &&
+        playlist_->index_of(*current)) {
+        load(*current);
+        return;
+    }
+    order_.reset(ids_, policy_.shuffle);
+    if (const auto id = order_.next()) {
+        load(*id);
+    } else {
+        stop(SessionState::stopped);
+    }
+}
+
+void PlaybackController::reevaluate_activation() {
+    if (!source_active_ || !activation_pending_ ||
+        (lifecycle_.require_streaming && !streaming_established_)) {
+        return;
+    }
+    activation_pending_ = false;
+    if (session_ == SessionState::active) {
+        if (paused_by_visibility_ && token_) {
+            paused_by_visibility_ = false;
+            player_->resume();
+        }
+        return;
+    }
+    start_session();
+}
+
+void PlaybackController::set_source_active(bool active) {
+    if (source_active_ == active) {
+        return;
+    }
+    source_active_ = active;
+    if (active) {
+        activation_pending_ = session_ != SessionState::active || paused_by_visibility_;
+        reevaluate_activation();
+        return;
+    }
+    activation_pending_ = false;
+    if (session_ != SessionState::active) {
+        return;
+    }
+    switch (lifecycle_.visibility) {
+    case VisibilityBehavior::continue_playback:
+        break;
+    case VisibilityBehavior::pause_when_inactive:
+        if (!manual_pause_ && token_ && !paused_by_visibility_) {
+            paused_by_visibility_ = true;
+            player_->pause();
+        }
+        break;
+    case VisibilityBehavior::stop_when_inactive:
+        stop(SessionState::stopped);
+        break;
+    }
 }
 
 void PlaybackController::handle(const Command& command) {
@@ -301,16 +395,20 @@ void PlaybackController::handle(const Command& command) {
                 handle_edit(action);
             } else if constexpr (std::is_same_v<T, SetPlaybackPolicy>) {
                 set_policy(action.policy);
+            } else if constexpr (std::is_same_v<T, SetLifecyclePolicy>) {
+                // Visibility changes apply to future edges. A gate change may
+                // release an already pending activation, but never starts one.
+                lifecycle_ = action.policy;
+                reevaluate_activation();
+            } else if constexpr (std::is_same_v<T, SetSourceActive>) {
+                set_source_active(action.active);
+            } else if constexpr (std::is_same_v<T, SetStreamingEstablished>) {
+                streaming_established_ = action.established;
+                reevaluate_activation();
             } else if constexpr (std::is_same_v<T, Start>) {
-                if (session_ == SessionState::active) {
-                    return;
-                }
-                reset_session();
-                order_.reset(ids_, policy_.shuffle);
-                if (const auto id = order_.next()) {
-                    load(*id);
-                } else {
-                    stop(SessionState::stopped);
+                if (session_ != SessionState::active) {
+                    cancel_automatic_intent();
+                    start_session();
                 }
             } else if constexpr (std::is_same_v<T, Stop>) {
                 stop(SessionState::stopped);
@@ -329,10 +427,13 @@ void PlaybackController::handle(const Command& command) {
                 }
             } else if constexpr (std::is_same_v<T, Pause>) {
                 if (token_) {
+                    cancel_automatic_intent();
+                    manual_pause_ = true;
                     player_->pause();
                 }
             } else if constexpr (std::is_same_v<T, Resume>) {
                 if (token_) {
+                    cancel_automatic_intent();
                     player_->resume();
                 }
             } else if constexpr (std::is_same_v<T, Seek>) {
@@ -358,6 +459,7 @@ void PlaybackController::handle(const PlayerEvent& event) {
             handle_failure("Playback failed");
             break;
         case PlayerState::stopped:
+            cancel_automatic_intent();
             token_.reset();
             failure_candidates_.reset();
             session_ = SessionState::stopped;

@@ -22,6 +22,23 @@ struct PlaybackPolicy {
 struct SetPlaybackPolicy {
     PlaybackPolicy policy;
 };
+// Environmental policies apply to automatic playback, not explicit transport.
+enum class VisibilityBehavior { continue_playback, pause_when_inactive, stop_when_inactive };
+enum class RestartBehavior { first_item, current_item };
+struct LifecyclePolicy {
+    VisibilityBehavior visibility = VisibilityBehavior::continue_playback;
+    RestartBehavior restart = RestartBehavior::first_item;
+    bool require_streaming = false;
+};
+struct SetLifecyclePolicy {
+    LifecyclePolicy policy;
+};
+struct SetSourceActive {
+    bool active;
+};
+struct SetStreamingEstablished {
+    bool established;
+};
 struct Start {};
 struct Stop {};
 struct Next {};
@@ -71,8 +88,9 @@ struct UpdateMetadata {
 using EditCommand =
     std::variant<InsertMedia, InsertDirectory, RemoveEntry, MoveEntry, ConfigureMedia,
                  ConfigureDirectory, RefreshDirectory, UpdateMetadata>;
-using Command = std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
-                             SetPlaybackPolicy>;
+using Command =
+    std::variant<Start, Stop, Next, Previous, Select, Pause, Resume, Seek, EditCommand,
+                 SetPlaybackPolicy, SetLifecyclePolicy, SetSourceActive, SetStreamingEstablished>;
 
 struct ControllerSnapshot {
     Snapshot playlist;
@@ -89,6 +107,11 @@ struct ControllerSnapshot {
     // Last observed failure for surviving occurrences; not an availability guarantee.
     std::map<ItemId, std::string> failed_items;
     std::string policy_error;
+    LifecyclePolicy lifecycle;
+    bool source_active;
+    bool streaming_established;
+    bool waiting_for_stream;
+    bool paused_by_visibility;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -99,7 +122,7 @@ class PlaybackController final {
     PlaybackController(Snapshot playlist, std::unique_ptr<Player> player,
                        PlayerOptions options = {},
                        std::optional<ItemId> restored_high_water_mark = std::nullopt,
-                       PlaybackPolicy policy = {});
+                       PlaybackPolicy policy = {}, LifecyclePolicy lifecycle = {});
     ~PlaybackController();
     PlaybackController(const PlaybackController&) = delete;
     PlaybackController& operator=(const PlaybackController&) = delete;
@@ -125,12 +148,22 @@ class PlaybackController final {
     void begin_manual_navigation();
     void reset_session();
     void set_policy(PlaybackPolicy policy);
+    void start_session();
+    void set_source_active(bool active);
+    void reevaluate_activation();
+    void cancel_automatic_intent();
     [[nodiscard]] std::optional<ItemId> next_failure_candidate();
 
     Snapshot playlist_;
     std::unique_ptr<Player> player_;
     PlayerOptions options_;
     PlaybackPolicy policy_;
+    LifecyclePolicy lifecycle_;
+    bool source_active_ = false;
+    bool streaming_established_ = false;
+    bool activation_pending_ = false;
+    bool paused_by_visibility_ = false;
+    bool manual_pause_ = false;
     PlaybackOrder order_;
     ItemIdAllocator allocator_;
     std::vector<ItemId> ids_;

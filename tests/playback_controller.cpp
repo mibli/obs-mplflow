@@ -504,6 +504,169 @@ void restored_allocator() {
     }
     check(rejected, "Restored watermark below directory ID rejected");
 }
+void activation_continue_and_gate() {
+    // Contract: stream establishment releases a pending active-source start exactly once;
+    // losing the stream is not a stop command, and continue mode preserves the attempt.
+    Fixture f;
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::continue_playback, RestartBehavior::first_item, true}});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().waiting_for_stream && !f.player->request(),
+          "Active source waits without loading");
+    f.command(SetStreamingEstablished{false});
+    check(!f.player->request(), "Stream request is not establishment");
+    f.command(SetStreamingEstablished{true});
+    const auto token = f.player->request()->token;
+    check(!f.controller.snapshot().waiting_for_stream, "Gate released");
+    f.player->ready(10s, true);
+    f.player->advance(3s);
+    f.drain();
+    f.command(SetStreamingEstablished{true});
+    f.command(SetSourceActive{false});
+    f.command(SetStreamingEstablished{false});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().token == token && f.player->status().position == 3s,
+          "Continue mode and streaming loss preserve current playback");
+}
+
+void activation_cancellation_and_manual_override() {
+    // Contract: deactivation and explicit stop cancel waiting; manual commands bypass the gate.
+    Fixture f;
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_when_inactive, RestartBehavior::first_item, true}});
+    f.command(SetSourceActive{true});
+    f.command(SetSourceActive{false});
+    f.command(SetStreamingEstablished{true});
+    check(!f.player->request(), "Inactive source cannot start on stream establishment");
+    f.command(SetStreamingEstablished{false});
+    f.command(SetSourceActive{true});
+    f.command(Stop{});
+    f.command(SetStreamingEstablished{true});
+    check(!f.player->request(), "Manual stop cancels pending automatic start");
+    f.command(SetStreamingEstablished{false});
+    f.command(Select{2});
+    const auto token = f.player->request()->token;
+    f.command(SetStreamingEstablished{true});
+    check(f.controller.snapshot().current == 2 && f.controller.snapshot().token == token,
+          "Manual offline selection is not restarted by streaming");
+}
+
+void visibility_pause_resume() {
+    // Contract: automatic pause retains the decoder and position; manual pause is not resumed.
+    Fixture f;
+    f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_when_inactive}});
+    f.command(SetSourceActive{true});
+    f.player->ready(10s, true);
+    f.player->advance(4s);
+    f.drain();
+    const auto token = f.player->request()->token;
+    f.command(SetSourceActive{false});
+    check(f.controller.snapshot().paused_by_visibility &&
+              f.player->status().state == PlayerState::paused,
+          "Deactivation pauses");
+    f.command(SetSourceActive{true});
+    check(f.player->status().state == PlayerState::playing && f.player->status().position == 4s &&
+              f.controller.snapshot().token == token,
+          "Activation resumes same attempt at same position");
+    f.controller.post(Pause{});
+    f.controller.post(SetSourceActive{false});
+    f.controller.post(SetSourceActive{true});
+    f.drain();
+    check(f.player->status().state == PlayerState::paused &&
+              !f.controller.snapshot().paused_by_visibility,
+          "Manual pause survives visibility cycle, even with queued callbacks");
+}
+
+void visibility_loading_and_gated_resume() {
+    // Contract: pause during loading is honored; automatic resume waits for streaming.
+    Fixture f;
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_when_inactive, RestartBehavior::first_item, true}});
+    f.command(SetStreamingEstablished{true});
+    f.command(SetSourceActive{true});
+    const auto token = f.player->request()->token;
+    f.command(SetSourceActive{false});
+    f.player->ready(10s, true);
+    f.drain();
+    check(f.player->status().state == PlayerState::paused, "Readiness honors visibility pause");
+    f.command(SetStreamingEstablished{false});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().waiting_for_stream, "Resume waits for established stream");
+    f.command(SetStreamingEstablished{true});
+    check(f.player->status().state == PlayerState::playing &&
+              f.controller.snapshot().token == token,
+          "Resume does not reload");
+}
+
+void visibility_stop_and_restart() {
+    // Contract: stop-on-inactive retires the token; restart current retains traversal,
+    // while restart first constructs a fresh traversal and resets session accounting.
+    Fixture f;
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_when_inactive, RestartBehavior::current_item}});
+    f.command(SetSourceActive{true});
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    const auto old = f.player->request()->token;
+    f.command(SetSourceActive{false});
+    check(!f.controller.snapshot().token &&
+              f.controller.snapshot().session == SessionState::stopped,
+          "Deactivation stops and retires attempt");
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().current == 2 && f.controller.snapshot().token != old &&
+              f.controller.snapshot().completed_items == 0,
+          "Restart current begins fresh attempt and session");
+    f.player->deliver_delayed({old, StateChanged{PlayerStatus{PlayerState::ended}}});
+    f.drain();
+    check(f.controller.snapshot().current == 2, "Late EOF cannot advance restarted item");
+    f.command(SetSourceActive{false});
+    f.command(
+        SetLifecyclePolicy{{VisibilityBehavior::stop_when_inactive, RestartBehavior::first_item}});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().current == 1, "First-item restart begins new traversal");
+}
+
+void restart_removed_and_policy_change() {
+    // Contract: a removed current occurrence falls back to fresh traversal; disabling
+    // a streaming gate releases only a pending activation, not an arbitrary stopped source.
+    Fixture f;
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_when_inactive, RestartBehavior::current_item, true}});
+    f.command(Select{2});
+    f.command(Stop{});
+    f.command(EditCommand{RemoveEntry{2}});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().waiting_for_stream, "Restart is gated");
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_when_inactive, RestartBehavior::current_item, false}});
+    check(f.controller.snapshot().current == 1 && f.controller.snapshot().token,
+          "Removed selection falls back to first available item");
+    f.command(Stop{});
+    f.command(SetSourceActive{true});
+    f.command(SetLifecyclePolicy{{}});
+    check(!f.controller.snapshot().token, "Duplicate activation and policy edit do not restart");
+}
+
+void visibility_pending_eof() {
+    // Contract: EOF queued after deactivation must not leak playback into an inactive
+    // source; a replacement load inherits the automatic pause intent.
+    Fixture f;
+    f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_when_inactive}});
+    f.command(SetSourceActive{true});
+    f.player->ready(10s, true);
+    f.drain();
+    f.controller.post(SetSourceActive{false});
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().current == 2, "Queued natural EOF advances");
+    f.player->ready(10s, true);
+    f.drain();
+    check(f.player->status().state == PlayerState::paused, "Replacement inherits pause intent");
+    f.command(SetSourceActive{true});
+    check(f.player->status().state == PlayerState::playing, "Activation resumes replacement");
+}
+
 } // namespace
 
 int main() {
@@ -512,6 +675,14 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"Activation gate and continue behavior", activation_continue_and_gate},
+        {"Activation cancellation and manual override",
+         activation_cancellation_and_manual_override},
+        {"Visibility pause preserves manual intent", visibility_pause_resume},
+        {"Loading pause and gated resume", visibility_loading_and_gated_resume},
+        {"Visibility stop and restart policies", visibility_stop_and_restart},
+        {"Removed restart target and live gate policy", restart_removed_and_policy_change},
+        {"Queued EOF inherits visibility pause", visibility_pending_eof},
         {"Shuffle policy and live edits preserve history", shuffle_policy_and_live_edits},
         {"Loop and completion limit compose", loop_and_completion_limit},
         {"Shuffled limit and manual navigation", shuffled_limit_and_manual_navigation},
