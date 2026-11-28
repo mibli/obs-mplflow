@@ -11,8 +11,12 @@
 namespace playlist {
 // IDs are supplied by the owner; they identify occurrences, not paths.
 using ItemId = std::uint64_t;
-struct LocalFile { std::filesystem::path path; };
-struct RemoteMedia { std::string url; };
+struct LocalFile {
+    std::filesystem::path path;
+};
+struct RemoteMedia {
+    std::string url;
+};
 using Location = std::variant<LocalFile, RemoteMedia>;
 struct Metadata {
     std::string title, artist, license, copyright;
@@ -33,14 +37,17 @@ using Entry = std::variant<MediaItem, DirectoryEntry>;
 
 // Immutable after construction. References are valid while this snapshot lives.
 class Playlist final {
-public:
+  public:
     explicit Playlist(std::vector<Entry> entries = {});
-    [[nodiscard]] const std::vector<Entry>& entries() const noexcept { return entries_; }
+    [[nodiscard]] const std::vector<Entry>& entries() const noexcept {
+        return entries_;
+    }
     [[nodiscard]] std::size_t size() const noexcept;
     [[nodiscard]] const MediaItem* at(std::size_t index) const noexcept;
     [[nodiscard]] std::optional<std::size_t> index_of(ItemId id) const noexcept;
-private:
+
+  private:
     std::vector<Entry> entries_;
 };
 using Snapshot = std::shared_ptr<const Playlist>;
-}
+} // namespace playlist

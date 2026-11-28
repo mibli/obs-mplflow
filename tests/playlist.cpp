@@ -22,8 +22,7 @@ void flattened_access() {
     // Contract: folders contribute their children in order; empty folders contribute nothing.
     const Playlist playlist({file(1, "/music/a.mp3"),
                              DirectoryEntry{2, "/music", {file(3, "/music/b.mp3")}},
-                             DirectoryEntry{4, "/empty", {}},
-                             file(5, "/music/a.mp3")});
+                             DirectoryEntry{4, "/empty", {}}, file(5, "/music/a.mp3")});
     check(playlist.size() == 3, "Only playable items count");
     check(playlist.at(0) && playlist.at(0)->id == 1, "First standalone item");
     check(playlist.at(1) && playlist.at(1)->id == 3, "Directory child follows standalone item");
@@ -66,9 +65,9 @@ void unique_identity() {
     const auto a = file(1, "/music/a.mp3");
     const auto b = file(2, "/music/a.mp3");
     check(Playlist({a, b}).size() == 2, "Duplicate paths with distinct IDs are valid");
-    for (const auto& entries : {std::vector<Entry>{a, a},
-                                std::vector<Entry>{file(0, "/music/zero.mp3")},
-                                std::vector<Entry>{a, DirectoryEntry{3, "/music", {a}}}}) {
+    for (const auto& entries :
+         {std::vector<Entry>{a, a}, std::vector<Entry>{file(0, "/music/zero.mp3")},
+          std::vector<Entry>{a, DirectoryEntry{3, "/music", {a}}}}) {
         bool rejected = false;
         try {
             const Playlist invalid(entries);

@@ -53,4 +53,8 @@ The repository includes `.clang-format` (four spaces, 100 columns, left-aligned 
 find src tests tools -type f \( -name '*.cpp' -o -name '*.hpp' \) -exec clang-format -i {} +
 ```
 
-Tests are named by contract, and each assertion has a diagnostic message. Use `ctest --test-dir build -V` to see individual contract results. The core tests pass in this iteration. Qt and clang-format are unavailable in the generation environment; the GUI has not been compiled here and formatting has not been verified by clang-format.
+Tests are named by contract, and each assertion has a diagnostic message. Use `ctest --test-dir build -V` to see individual contract results. The core tests pass in this iteration. Qt development headers are unavailable in the generation environment; the GUI has not been compiled here. In v3 all C++ files were formatted using clangd’s integrated clang-format engine and a second pass confirmed no further edits.
+
+## Third preview iteration
+
+The playlist manager and mock transport are separate windows. The transport is the primary window; its playlist button reopens the manager. OK closes the manager without rolling back live edits. Defaults resets playback settings only (not the playlist). There is no video preview. Playlist editing and transport use theme icons with Qt standard-icon fallbacks and accessible tooltips. Double-click playback is still available in the manager. Transport play/pause, stop, previous/next, simulated progress, seeking and elapsed/remaining time share the same mock state. Unknown-duration media cannot be seeked in the mock. Playback settings remain illustrative; the real traversal and OBS adapters are not connected. C++20 UTF-8 filesystem path construction replaces deprecated `u8path`.
