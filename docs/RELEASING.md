@@ -66,9 +66,15 @@ matches the installed full GPLv3 reference. All production C++ and CMake code
 are unchanged from v34. Real libobs, Qt and FFmpeg SDK configuration attempts
 remain blocked here, as do genuine makepkg and clean-chroot validation.
 
-Pending before a public release: real OBS smoke test of the UUID dropdown
-example (including reload/rename/removal and collection change), actual signal
-subscription if not previously exercised, package build from the final remote
-tag, clean chroot and maintainer approval. This review is not an exhaustive
-security, real-host concurrency or ABI audit. No release or AUR submission has
-been performed by this revision.
+v35 host QA now passed all eight UUID-dropdown checks (appropriate source
+types only, renames preserved, refresh updates choices, deleted sources are not
+rebound to same-name replacements, None disables output, selections survive OBS
+restart, scene-collection switching remains clean, script unload and OBS
+shutdown remain clean). Screenshots of the Playlist Manager, completion-action
+dialog and overlay script configuration are now included in repository-facing
+documentation only.
+
+Pending before a public release: package build from the final remote tag, clean
+Arch chroot validation, maintainer approval and the final release publication
+steps. This review is not an exhaustive security, real-host concurrency or ABI
+audit. No public release or AUR submission has been performed by this revision.

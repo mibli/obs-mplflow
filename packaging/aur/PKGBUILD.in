@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 [mibli@github]
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# Maintainer: mibli <mibli@gmx.com>
 pkgname=obs-mplflow
 pkgver=@VERSION@
 pkgrel=1

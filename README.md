@@ -5,6 +5,10 @@
 
 A media playlist source for OBS Studio, designed for music, videos and automated scene transitions.
 
+![MPLFlow Playlist Manager](docs/images/playlist-manager.png)
+
+*The MPLFlow Playlist Manager inside OBS, showing the playlist, playback state and source lifecycle settings.*
+
 ## Features
 
 - Local audio and video playlists, including recursive directories and live edits.
@@ -24,6 +28,10 @@ A media playlist source for OBS Studio, designed for music, videos and automated
 3. Add music files or a directory. Enable shuffle and set the completion limit to two items.
 4. Select **Stop and reactivate** (or **Pause and reactivate**) and the desired reactivation behavior. Enable **Require established stream for automatic playback** if playback should wait for streaming to start.
 5. Open **Completion action…**, enable scene switching and choose your main scene. With the recommended acceptance-mode build, also enable **Allow accepted unverified completions**.
+
+   ![Completion action dialog](docs/images/completion-action.png)
+
+   *Scene switching is optional and disabled by default. MPLFlow stores the destination scene identity, clears the action when that scene disappears, and keeps the action when the destination is renamed.*
 6. Activate the Starting Soon scene and start streaming. The playlist advances after accepted track endings and switches scenes when the session completes.
 
 Manual skips do not count toward the completion limit. The remaining time is an estimate, not the trigger for switching. Switching is disabled by default; a removed destination clears the action, while a renamed destination retains its identity.
@@ -35,9 +43,12 @@ Choose **Add → URL…** and enter a direct `http://` or `https://` media addre
 ## Scripting
 
 Use the [example overlay](examples/mplflow-overlay.lua) to display current track
-and remaining session time in ordinary OBS text sources. Select sources by
-name in dropdowns; UUID-backed selections survive renames. See the [API guide](docs/SCRIPTING.md)
+and remaining session time in ordinary OBS text sources. The script now uses dropdowns for source selection while storing UUID-backed bindings that survive renames. See the [API guide](docs/SCRIPTING.md)
 for setup, snapshot fields, notifications and native transport controls.
+
+![Lua overlay configuration](docs/images/lua-overlay-script.png)
+
+*The example Lua script configuration with UUID-backed source selection for the MPLFlow source and the overlay text sources.*
 
 ## Installation
 
