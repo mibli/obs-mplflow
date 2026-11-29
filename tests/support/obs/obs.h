@@ -105,6 +105,19 @@ void obs_source_output_audio(obs_source_t* source, const obs_source_audio* audio
 
 struct obs_properties;
 using obs_properties_t = obs_properties;
+struct obs_property;
+using obs_property_t = obs_property;
+enum obs_text_type { OBS_TEXT_DEFAULT, OBS_TEXT_PASSWORD, OBS_TEXT_MULTILINE, OBS_TEXT_INFO };
+obs_properties_t* obs_properties_create();
+void obs_properties_destroy(obs_properties_t*);
+obs_property_t* obs_properties_add_text(obs_properties_t*, const char*, const char*, obs_text_type);
+void obs_property_text_set_info_word_wrap(obs_property_t*, bool);
+obs_property_t* obs_properties_first(obs_properties_t*);
+bool obs_property_next(obs_property_t**);
+const char* obs_property_name(obs_property_t*);
+const char* obs_property_description(obs_property_t*);
+obs_text_type obs_property_text_type(obs_property_t*);
+bool obs_property_text_info_word_wrap(obs_property_t*);
 struct gs_effect;
 using gs_effect_t = gs_effect;
 const char* obs_data_get_string(obs_data_t*, const char*);

@@ -252,12 +252,12 @@ class PlaybackController final {
     bool source_active_ = false;
     bool streaming_established_ = false;
     // First automatic start is separate from reactivation of an existing session.
-    // Manual transport cancels both; a later automatic deactivation may arm a new intent.
+    // Manual transport cancels the current pending start, not the next visibility edge.
     bool initial_start_available_ = true;
-    bool reactivation_armed_ = false;
     bool activation_pending_ = false;
     bool paused_by_visibility_ = false;
-    bool manual_pause_ = false;
+    // Local pause intent for replacement loads; never suppresses a visibility edge.
+    bool transport_pause_ = false;
     PlaybackOrder order_;
     ItemIdAllocator allocator_;
     std::vector<ItemId> ids_;

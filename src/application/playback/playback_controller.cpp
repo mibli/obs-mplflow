@@ -520,7 +520,7 @@ void PlaybackController::load(ItemId id) {
     player_->load({*token_, playlist_->at(*index)->location, options_});
     // EOF or failure may already have been queued when deactivation paused us.
     // Any replacement load must inherit the outstanding pause intent.
-    if (paused_by_visibility_ || manual_pause_) {
+    if (paused_by_visibility_ || transport_pause_) {
         player_->pause();
     }
     schedule_boundary_scans();
@@ -678,10 +678,9 @@ void PlaybackController::fail(std::string error) {
 
 void PlaybackController::cancel_automatic_intent() {
     initial_start_available_ = false;
-    reactivation_armed_ = false;
     activation_pending_ = false;
     paused_by_visibility_ = false;
-    manual_pause_ = false;
+    transport_pause_ = false;
 }
 
 void PlaybackController::start_from_selection() {
@@ -717,26 +716,30 @@ void PlaybackController::release_visibility_pause() {
 }
 
 void PlaybackController::reactivate_session() {
-    if (manual_pause_)
-        return;
-    if (lifecycle_.reactivation == ReactivationBehavior::resume_item && paused_by_visibility_ &&
-        token_) {
+    if (lifecycle_.reactivation == ReactivationBehavior::resume_item &&
+        (paused_by_visibility_ || transport_pause_) && token_) {
         // Unpause the exact same attempt: position, history and counters survive.
-        release_visibility_pause();
+        paused_by_visibility_ = false;
+        transport_pause_ = false;
+        player_->resume();
         return;
     }
     paused_by_visibility_ = false;
+    transport_pause_ = false;
     if (session_ != SessionState::active)
         reset_session();
     else
         failure_candidates_.reset();
 
-    // Non-resume actions are navigation boundaries. A still-active paused
-    // session retains completion accounting; a visibility-stopped one starts anew.
-    if (lifecycle_.reactivation == ReactivationBehavior::next_item) {
+    // Non-resume actions are navigation boundaries. A still-active session
+    // retains completion accounting; a stopped/terminal one starts anew.
+    // Reconcile discovery before deciding whether Next has a valid checkpoint.
+    commit_boundary_scans(true);
+    const auto current = order_.current();
+    if (lifecycle_.reactivation == ReactivationBehavior::next_item && current &&
+        playlist_->index_of(*current)) {
         advance(AdvanceReason::manual);
     } else {
-        commit_boundary_scans(true);
         start_from_selection();
     }
 }
@@ -764,7 +767,6 @@ void PlaybackController::reevaluate_activation() {
     if (initial && ids_.empty())
         return;
     initial_start_available_ = false;
-    reactivation_armed_ = false;
     if (initial)
         start_session();
     else
@@ -774,29 +776,20 @@ void PlaybackController::reevaluate_activation() {
 void PlaybackController::apply_inactive_policy() {
     switch (lifecycle_.visibility) {
     case VisibilityBehavior::continue_playback:
-        // An explicit switch to Continue removes a prior automatic pause,
-        // without starting a stopped decoder or overriding a manual pause.
-        reactivation_armed_ = false;
+        // Release only an automatic pause, without starting a stopped decoder.
         release_visibility_pause();
         break;
     case VisibilityBehavior::pause_and_reactivate:
-        if (session_ == SessionState::active && token_ && !manual_pause_) {
-            reactivation_armed_ = true;
-            if (!paused_by_visibility_) {
-                paused_by_visibility_ = true;
-                player_->pause();
-            }
+        if (session_ == SessionState::active && token_ && !paused_by_visibility_ &&
+            !transport_pause_) {
+            paused_by_visibility_ = true;
+            player_->pause();
         }
         break;
     case VisibilityBehavior::stop_and_reactivate:
     case VisibilityBehavior::stop_when_inactive:
-        if (session_ == SessionState::active) {
-            const bool reactivate = reactivates(lifecycle_.visibility) && !manual_pause_;
+        if (session_ == SessionState::active)
             stop(SessionState::stopped);
-            reactivation_armed_ = reactivate;
-        } else if (!reactivates(lifecycle_.visibility)) {
-            reactivation_armed_ = false;
-        }
         break;
     }
 }
@@ -813,7 +806,6 @@ void PlaybackController::set_lifecycle_policy(LifecyclePolicy policy) {
         } else if (!reactivates(lifecycle_.visibility)) {
             // Cancel a gated reactivation when its visibility policy is removed.
             // Initial activation remains independent of the visibility policy.
-            reactivation_armed_ = false;
             activation_pending_ = activation_pending_ && initial_start_available_;
             if (lifecycle_.visibility == VisibilityBehavior::continue_playback) {
                 release_visibility_pause();
@@ -821,7 +813,7 @@ void PlaybackController::set_lifecycle_policy(LifecyclePolicy policy) {
                 // Stop-only has no automatic resume. Keep a gated pause as a
                 // manual hold while active; the next inactive edge will stop it.
                 paused_by_visibility_ = false;
-                manual_pause_ = true;
+                transport_pause_ = true;
             }
         }
     }
@@ -835,17 +827,13 @@ void PlaybackController::set_source_active(bool active) {
         return;
     source_active_ = active;
     if (active) {
-        activation_pending_ = initial_start_available_ || reactivation_armed_;
+        // Derive eligibility from the current policy on each real activation,
+        // independent of how the preceding session stopped or paused.
+        activation_pending_ = initial_start_available_ || reactivates(lifecycle_.visibility);
         reevaluate_activation();
         return;
     }
     activation_pending_ = false;
-    // Re-entering a scene after its playlist naturally completed (or failed)
-    // may begin a fresh session in reactivating modes, as before. A manual stop
-    // remains stopped; a terminal event while already hidden never arms itself.
-    if (reactivates(lifecycle_.visibility) &&
-        (session_ == SessionState::completed || session_ == SessionState::failed))
-        reactivation_armed_ = true;
     apply_inactive_policy();
 }
 
@@ -914,7 +902,7 @@ void PlaybackController::handle(const Command& command) {
             } else if constexpr (std::is_same_v<T, Pause>) {
                 if (token_) {
                     cancel_automatic_intent();
-                    manual_pause_ = true;
+                    transport_pause_ = true;
                     player_->pause();
                 }
             } else if constexpr (std::is_same_v<T, Resume>) {

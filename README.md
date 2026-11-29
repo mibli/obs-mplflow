@@ -1,8 +1,49 @@
-# Playlist source — v27 lifecycle policy refinement
+# Playlist source — v28 lifecycle intent simplification
 
 A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin implementation code is copied into this tree. The preview uses a silent simulated player; an experimental optional OBS Media Source adapter exists since v22, and v24 adds a loadable source target with native controls and parent output routing. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
 
-## v27 — Independent visibility and reactivation policies
+## v28 — Visibility transitions are authoritative
+
+Manual transport takes effect immediately, not as a persistent override. A real
+activation transition applies the **current** visibility/reactivation policy, including
+when the previous playback attempt was manually stopped or paused. Continue and
+Stop-only still do not reactivate on later scene switches. Manual commands cancel a
+pending automatic action in the current visibility cycle, not future cycles; the
+streaming gate still applies to automatic starts and duplicate facts are inert.
+Changing Stop-only to either reactivating mode while hidden does not start playback
+immediately; the next activation applies the selected action. Resume keeps the same
+token and position for a paused attempt (either pause origin), otherwise reloads the
+surviving current occurrence. Current/Next/Resume without a surviving checkpoint
+start a fresh traversal, respecting shuffle; Next at a valid last entry still stops
+if not looping. No EOF counted for navigation, no schema or selector changes.
+
+Native Properties now contains just a wrapped, read-only message directing users to
+**Tools > Edit playlist > source name**. Close the native dialog before opening the
+manager. If the menu is missing, use a build with Qt editor support. No editable native
+fields, stored help setting or live JSON replacement. This uses public `OBS_TEXT_INFO`;
+OBS still owns its Properties window/preview. No custom toolbar widget or mandatory dock.
+
+User reported all 11 v27 host checks passing, including immediate off-scene policy
+change, resume/restart/next, stop-only, old manual transport persistence, selector,
+400% speed warning and restart persistence. The old manual suppression is deliberately
+replaced in v28. User found Stop-only -> Stop-and-reactivate while hidden failed;
+now covered by controller and actual host-callback regression. Activation delay
+remains a host observation, not addressed by changing timer or visibility facts.
+
+For v28 host verification, rebuild with the same v26 commands below. Check the new
+source Properties dialog, menu instructions and no alternate settings UI. With each
+reactivating policy test manual Pause/Stop followed by hide/show, Stop-only changed
+off-scene to both reactivating modes, missing checkpoint (remove last selected item),
+valid nonlooping Next exhaustion, established-stream gating and normal resume. Confirm
+no playback starts from a hidden policy edit alone, and no regression in save/teardown.
+
+Verification: 14/14 core-only and 15/15 JSON-enabled CTest targets pass; 44 named
+controller contracts and 7 JSON persistence cases. Controller and OBS source
+contract targets passed 25 consecutive runs each. Seven changed C++ files formatted
+idempotently. Qt/libobs SDKs unavailable, so real OBS module, Properties dialog,
+Qt offscreen tests and FFmpeg build remain unverified here.
+
+## v27 — Independent visibility and reactivation policies (historical; v28 supersedes intent rules)
 
 The existing Qt playlist manager now separates what happens on deactivation from
 what happens on activation. OBS supplies actual program activation, not preview visibility.
@@ -18,15 +59,15 @@ Reactivation behavior is disabled for the last two modes, but its selection is r
 The four choices are **Play first file in playlist** (fresh traversal, respecting shuffle),
 **Restart current file**, **Play next file** (actual traversal, respecting loop), and
 **Resume current file** (same paused token/position, or restart current if stopped).
-If current has disappeared, current/resume fallback to a fresh traversal. Next at the
-end of a nonlooping traversal stops rather than completes. Resume preserves the session;
+If current has disappeared, current/resume fallback to a fresh traversal (v28 also
+handles Next). Next at the end of a nonlooping traversal stops rather than completes. Resume preserves the session;
 other actions while visibility-paused preserve completion counts but get new tokens.
 After a visibility stop, reactivation creates a new counted session. No skipped track
 is counted as a completion.
 
-Manual pause/stop and successful explicit navigation take precedence over automatic
-reactivation. First activation remains distinct: a new configured source starts even in
-Continue/stop-only. Initial/manual Start never skips to Next; reactivating modes with a
+In v27 manual pause/stop and successful explicit navigation took precedence over automatic
+reactivation; v28 removes this persistent override (see above). First activation
+remains distinct: a new configured source starts even in Continue/stop-only. Initial/manual Start never skips to Next; reactivating modes with a
 non-first action honor a surviving checkpoint, disabled modes start a fresh traversal.
 An empty initial activation remains eligible for a later first start without autoplay
 on editing. Stream establishment gates automatic initial start/reactivation, not manual
@@ -59,7 +100,7 @@ persistence cases. Matrix tests cover all 16 combinations, plus inactive reconci
 manual intent, gate changes, shuffled Next and initial/terminal activation. Host-callback
 test covers off-scene pause/resume and lifecycle JSON restoration. Offscreen Qt test added
 but not run; Qt/libobs SDKs unavailable. Ten modified C++ files formatted idempotently.
-Build/install commands immediately below still apply to v27. Host verification should
+Build/install commands immediately below still apply to v28. Historical v27 verification should
 exercise the full visibility matrix, first/next after scene switching, policy edits while
 off-scene, manual override, stream gate, selector and red speed field, and save/reopen.
 
@@ -98,7 +139,8 @@ The v24 native-field migration and deletion logic has been removed. Other source
 settings are neither interpreted nor removed by the playlist codec. Existing valid
 v25 JSON checkpoints remain compatible. If experimenting with an older source
 that has only native settings, recreate/reconfigure it manually. No native
-properties form or live `obs_source_update` replacement is registered. Headless
+editable properties form or live `obs_source_update` replacement is registered. v28
+adds informational native Properties only. Headless
 builds support JSON creation and native transport but no editor. Committed user
 edits request an OBS save through a coalescing frontend timer; pending edits/scans
 are not synchronously flushed on shutdown.
@@ -119,9 +161,9 @@ at the host boundary. The parent video tick also emits `media_started` once per
 observed playing token, including editor/automatic starts. It does not emit a
 completion signal or pretend that requests are acknowledged. Very short starts
 may be missed between snapshots; complete native toolbar state/event integration
-remains a separate task. The Properties button stays unavailable: no supported
-source-specific replacement for OBS's Properties action was found. Keep the Tools
-menu rather than rely on private Qt widget names/event filters or a stub preview.
+remains a separate task. In v26 the Properties button was unavailable; v28 enables
+it with a read-only instruction, not a replacement action. Keep the Tools menu
+rather than rely on private Qt widget names/event filters or a custom dock.
 
 Speed values outside 1–200% fail at load in the OBS adapter (including 400%). This
 is deliberate, not decoder corruption: OBS Media Source supports 1–200% and

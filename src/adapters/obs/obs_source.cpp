@@ -229,6 +229,20 @@ void set_time(void* data, int64_t time) noexcept {
 obs_media_state state(void* data) noexcept {
     return query(data, OBS_MEDIA_STATE_ERROR, [](Source& source) { return source.state(); });
 }
+// A descriptor query may have no live source. No configuration is edited here.
+obs_properties_t* properties(void*) noexcept {
+    auto* props = obs_properties_create();
+    if (!props)
+        return nullptr;
+    if (auto* message = obs_properties_add_text(
+            props, "playlist_manager_info",
+            "To configure this source, close this dialog and open Tools > Edit playlist, "
+            "then select the source name. If the menu is unavailable, install a build "
+            "with Qt editor support.",
+            OBS_TEXT_INFO))
+        obs_property_text_set_info_word_wrap(message, true);
+    return props;
+}
 void defaults(obs_data_t* data) noexcept {
     obs_data_set_default_string(data, configuration_key, "");
 }
@@ -261,6 +275,7 @@ void register_source(const std::shared_ptr<EditorRegistry>& registry) {
     info.media_set_time = set_time;
     info.media_get_state = state;
     info.get_defaults = defaults;
+    info.get_properties = properties;
     info.icon_type = OBS_ICON_TYPE_MEDIA;
     info.type_data = new std::shared_ptr<EditorRegistry>(registry);
     info.free_type_data = [](void* data) {

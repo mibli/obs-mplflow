@@ -683,7 +683,7 @@ void activation_continue_and_gate() {
           "Continue mode and streaming loss preserve current playback");
 }
 
-void activation_cancellation_and_manual_override() {
+void activation_cancellation_and_manual_transport() {
     // Contract: deactivation and explicit stop cancel waiting; manual commands bypass the gate.
     Fixture f;
     f.command(SetLifecyclePolicy{
@@ -706,7 +706,8 @@ void activation_cancellation_and_manual_override() {
 }
 
 void visibility_pause_resume() {
-    // Contract: automatic pause retains the decoder and position; manual pause is not resumed.
+    // Contract: automatic pause retains the decoder and position; the next visibility cycle
+    // also resumes a manually paused attempt.
     Fixture f;
     f.command(SetLifecyclePolicy{
         {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::resume_item}});
@@ -727,9 +728,10 @@ void visibility_pause_resume() {
     f.controller.post(SetSourceActive{false});
     f.controller.post(SetSourceActive{true});
     f.drain();
-    check(f.player->status().state == PlayerState::paused &&
+    check(f.player->status().state == PlayerState::playing &&
+              f.controller.snapshot().token == token && f.player->status().position == 4s &&
               !f.controller.snapshot().paused_by_visibility,
-          "Manual pause survives visibility cycle, even with queued callbacks");
+          "Visibility policy resumes manual pause, even with queued callbacks");
 }
 
 void visibility_loading_and_gated_resume() {
@@ -801,8 +803,11 @@ void restart_removed_and_policy_change() {
     f.command(Stop{});
     f.command(SetSourceActive{false});
     f.command(SetSourceActive{true});
+    check(f.controller.snapshot().token && f.controller.snapshot().current == 1,
+          "A later visibility cycle reactivates after manual stop");
+    f.command(Stop{});
     f.command(SetLifecyclePolicy{{}});
-    check(!f.controller.snapshot().token, "Manual stop survives visibility and policy edits");
+    check(!f.controller.snapshot().token, "Policy edits while active do not start playback");
 }
 
 void visibility_pending_eof() {
@@ -929,42 +934,160 @@ void inactive_policy_reconciliation() {
     f.command(SetLifecyclePolicy{
         {VisibilityBehavior::stop_when_inactive, ReactivationBehavior::first_item}});
     f.command(SetSourceActive{true});
-    check(!f.controller.snapshot().token, "Changing to Stop only cancels armed reactivation");
+    check(!f.controller.snapshot().token, "Changing to Stop-only removes the next reactivation");
 }
 
-void manual_intent_survives_reactivation() {
-    // Contract: manual pause/stop or explicit off-scene transport wins over any
-    // pending automatic reactivation, irrespective of selected navigation action.
-    for (const auto behavior :
-         {ReactivationBehavior::first_item, ReactivationBehavior::current_item,
-          ReactivationBehavior::next_item, ReactivationBehavior::resume_item}) {
-        Fixture f;
-        f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_and_reactivate, behavior}});
-        f.command(SetSourceActive{true});
-        f.player->ready(10s, true);
-        f.drain();
-        const auto token = f.controller.snapshot().token;
-        f.command(Pause{});
-        f.command(SetSourceActive{false});
-        f.command(SetSourceActive{true});
-        check(f.controller.snapshot().token == token &&
-                  f.player->status().state == PlayerState::paused,
-              "All reactivation actions preserve an explicit pause");
-        f.command(Resume{});
-        f.command(SetSourceActive{false});
-        f.command(Stop{});
-        f.command(SetSourceActive{true});
-        check(!f.controller.snapshot().token, "Manual stop cancels hidden pause and reactivation");
-        f.command(SetSourceActive{false});
-        f.command(SetSourceActive{true});
-        check(!f.controller.snapshot().token, "Later visibility cycles do not undo explicit stop");
-        f.command(SetSourceActive{false});
-        f.command(Select{2});
-        const auto selected = f.controller.snapshot().token;
-        f.command(SetSourceActive{true});
-        check(f.controller.snapshot().token == selected && f.controller.snapshot().current == 2,
-              "Explicit hidden selection is not replaced on activation");
+void manual_transport_and_visibility_cycles() {
+    // Contract: transport takes effect now, but each new activation applies the
+    // selected visibility policy. Resume preserves the token of a paused decoder;
+    // stop retires it, so subsequent reactivation is a new attempt.
+    for (const auto visibility :
+         {VisibilityBehavior::stop_and_reactivate, VisibilityBehavior::pause_and_reactivate,
+          VisibilityBehavior::continue_playback, VisibilityBehavior::stop_when_inactive}) {
+        for (const auto behavior :
+             {ReactivationBehavior::first_item, ReactivationBehavior::current_item,
+              ReactivationBehavior::next_item, ReactivationBehavior::resume_item}) {
+            Fixture f;
+            f.command(SetLifecyclePolicy{{visibility, behavior}});
+            f.command(SetSourceActive{true});
+            f.player->ready(10s, true);
+            f.player->advance(4s);
+            f.drain();
+            const auto token = f.controller.snapshot().token;
+            f.command(Pause{});
+            check(f.player->status().state == PlayerState::paused &&
+                      f.controller.snapshot().token == token,
+                  "Manual pause takes effect while active");
+            f.command(SetSourceActive{false});
+            f.command(SetSourceActive{true});
+
+            if (reactivates(visibility)) {
+                const bool resume = visibility == VisibilityBehavior::pause_and_reactivate &&
+                                    behavior == ReactivationBehavior::resume_item;
+                check(f.controller.snapshot().token &&
+                          (f.controller.snapshot().token == token) == resume &&
+                          f.controller.snapshot().current ==
+                              (behavior == ReactivationBehavior::next_item ? 2u : 1u),
+                      "Reactivation policy supersedes earlier manual pause");
+                if (resume)
+                    check(f.player->status().position == 4s &&
+                              f.player->status().state == PlayerState::playing,
+                          "Resume retains paused decoder and position");
+            } else if (visibility == VisibilityBehavior::continue_playback) {
+                check(f.controller.snapshot().token == token &&
+                          f.player->status().state == PlayerState::paused,
+                      "Continue leaves manual pause intact");
+            } else {
+                check(!f.controller.snapshot().token, "Stop-only stops a manually paused item");
+            }
+
+            // Use a known checkpoint so Next has a surviving successor.
+            f.command(Select{1});
+            const auto selected = f.controller.snapshot().token;
+            f.command(Stop{});
+            check(!f.controller.snapshot().token, "Manual stop takes effect while active");
+            f.command(SetSourceActive{false});
+            f.command(SetSourceActive{true});
+            if (reactivates(visibility)) {
+                check(f.controller.snapshot().token && f.controller.snapshot().token != selected &&
+                          f.controller.snapshot().current ==
+                              (behavior == ReactivationBehavior::next_item ? 2u : 1u),
+                      "Visibility cycle starts a fresh attempt after manual stop");
+            } else {
+                check(!f.controller.snapshot().token, "Nonreactivating modes leave stop intact");
+            }
+            check(f.controller.snapshot().completed_items == 0,
+                  "Transport and visibility never count a skip as EOF");
+        }
     }
+}
+
+void inactive_reactivation_and_missing_checkpoint() {
+    // Contract: stop-only -> either reactivating policy while hidden does not
+    // start playback early. Every action can recover a missing selection, including
+    // a detached cursor, but ordinary Next exhaustion is tested separately.
+    for (const auto visibility :
+         {VisibilityBehavior::stop_and_reactivate, VisibilityBehavior::pause_and_reactivate}) {
+        for (const auto behavior :
+             {ReactivationBehavior::first_item, ReactivationBehavior::current_item,
+              ReactivationBehavior::next_item, ReactivationBehavior::resume_item}) {
+            for (const bool remove_checkpoint : {false, true}) {
+                Fixture f;
+                f.command(SetLifecyclePolicy{{VisibilityBehavior::stop_when_inactive, behavior}});
+                f.command(SetSourceActive{true});
+                // Remove the final occurrence, not the first: advancing from a
+                // detached cursor would exhaust rather than find the earlier file.
+                f.command(Select{remove_checkpoint ? 2u : 1u});
+                f.command(SetSourceActive{false});
+                check(!f.controller.snapshot().token, "Stop-only retires the decoder");
+                if (remove_checkpoint)
+                    f.command(EditCommand{RemoveEntry{2}});
+                f.command(SetLifecyclePolicy{{visibility, behavior}});
+                check(!f.controller.snapshot().token, "Hidden policy edit does not load");
+                f.command(SetSourceActive{true});
+                check(f.controller.snapshot().token &&
+                          f.controller.snapshot().current ==
+                              (!remove_checkpoint && behavior == ReactivationBehavior::next_item
+                                   ? 2u
+                                   : 1u),
+                      "Next activation uses latest policy or starts first surviving item");
+            }
+
+            Fixture empty(true);
+            empty.command(SetLifecyclePolicy{{VisibilityBehavior::stop_when_inactive, behavior}});
+            empty.command(SetSourceActive{true});
+            empty.command(Stop{}); // No playback checkpoint and no initial-start eligibility.
+            empty.command(SetSourceActive{false});
+            empty.command(SetLifecyclePolicy{{visibility, behavior}});
+            empty.command(SetSourceActive{true});
+            check(!empty.controller.snapshot().token, "Empty reactivation is safe");
+            empty.command(SetSourceActive{false});
+            empty.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}});
+            empty.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/b.mp3"}}});
+            empty.command(SetSourceActive{true});
+            check(empty.controller.snapshot().token && empty.controller.snapshot().current == 1,
+                  "A missing checkpoint falls back to fresh traversal, not the second item");
+        }
+    }
+}
+
+void hidden_transport_and_gate_reactivation() {
+    // Contract: manual actions while hidden remain effective until activation.
+    // A gate blocks automatic reactivation; manual stop cancels this pending edge,
+    // not future edges. Duplicate facts do not restart a manually stopped source.
+    Fixture f;
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::next_item, true}});
+    f.command(SetStreamingEstablished{true});
+    f.command(SetSourceActive{true});
+    f.command(SetSourceActive{false});
+    f.command(Select{1});
+    const auto selected = f.controller.snapshot().token;
+    f.command(SetStreamingEstablished{false});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().token == selected && f.controller.snapshot().waiting_for_stream,
+          "Reactivation after off-scene navigation is gated");
+    f.command(Stop{});
+    f.command(SetStreamingEstablished{true});
+    f.command(SetSourceActive{true});
+    check(!f.controller.snapshot().token, "Stop cancels only the current pending activation");
+    f.command(SetSourceActive{false});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().token && f.controller.snapshot().current == 2,
+          "A new activation uses Next after the stopped checkpoint");
+
+    f.command(SetSourceActive{false});
+    f.command(Select{1});
+    f.command(Pause{});
+    const auto paused = f.controller.snapshot().token;
+    f.player->ready(10s, true);
+    f.drain();
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::resume_item, true}});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().token == paused &&
+              f.player->status().state == PlayerState::playing,
+          "Resume honors a manually paused off-scene attempt");
 }
 
 void reactivation_next_traversal() {
@@ -1044,7 +1167,7 @@ void gated_reactivation_uses_latest_policy() {
 void initial_and_terminal_activation() {
     // Contract: an empty source retains its first-start eligibility until it has
     // playable media; Continue still auto-starts once. Subsequent reactivation is
-    // only armed by a reactivating visibility mode, never by natural EOF itself.
+    // determined by the policy on a new rising edge, never by natural EOF itself.
     Fixture empty(true);
     empty.command(SetSourceActive{true});
     empty.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}});
@@ -1292,8 +1415,11 @@ int main() {
     const Test tests[] = {
         {"All visibility and reactivation combinations", visibility_reactivation_matrix},
         {"Immediate reconciliation of inactive lifecycle policies", inactive_policy_reconciliation},
-        {"Manual transport cancels automatic lifecycle intent",
-         manual_intent_survives_reactivation},
+        {"Manual transport applies now; visibility policies apply on later edges",
+         manual_transport_and_visibility_cycles},
+        {"Inactive reactivation and missing checkpoint",
+         inactive_reactivation_and_missing_checkpoint},
+        {"Hidden transport and gated reactivation", hidden_transport_and_gate_reactivation},
         {"Visibility next respects shuffle, loop and exhaustion", reactivation_next_traversal},
         {"Gated reactivation consumes latest policy once", gated_reactivation_uses_latest_policy},
         {"Initial and terminal activation remain distinct", initial_and_terminal_activation},
@@ -1309,9 +1435,9 @@ int main() {
         {"Timing follows live limits and rejects obsolete positions",
          timing_live_limit_and_stale_seek},
         {"Activation gate and continue behavior", activation_continue_and_gate},
-        {"Activation cancellation and manual override",
-         activation_cancellation_and_manual_override},
-        {"Visibility pause preserves manual intent", visibility_pause_resume},
+        {"Activation cancellation and manual transport",
+         activation_cancellation_and_manual_transport},
+        {"Visibility pause and resume retain attempt", visibility_pause_resume},
         {"Loading pause and gated resume", visibility_loading_and_gated_resume},
         {"Visibility stop and restart policies", visibility_stop_and_restart},
         {"Removed restart target and live gate policy", restart_removed_and_policy_change},

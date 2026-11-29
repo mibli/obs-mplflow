@@ -47,14 +47,17 @@ auto ids(const persistence::Configuration& c) {
 // stale editor handle must survive the same source's destroy/recreate boundary.
 //
 // Plan:
-//   1. Register the source and create an empty, restartable input.
+//   1. Register the source, verify informational Properties and create an
+//      empty, restartable input.
 //   2. Edit the existing runtime off-scene, including duplicate occurrences;
 //      verify stable identities, coalesced saves and streaming facts.
 //   3. Start through the native restart callback, verify decoder ownership,
 //      copied audio, delegated video and observed parent media-start signal.
 //   4. Activate/deactivate, reconcile an off-scene policy change, reactivate
 //      the same attempt, exercise native transport and observe a fresh token
-//      on editor selection. Retire the source while its editor access lives.
+//      on editor selection. Verify manual pause across activation and change
+//      Stop-only to Stop-and-reactivate while hidden. Retire the source while
+//      its editor access lives.
 //   5. Restore the same JSON checkpoint, edit a directory, and verify that the
 //      old access remains detached and every resource is retired.
 //   6. Reject malformed JSON without silently replacing the checkpoint.
@@ -79,7 +82,25 @@ void source_contract() {
                            obs_source_release};
     SourceRef source{info.create(settings.get(), parent.get()), info.destroy};
     check(bool(source), "Source creates with empty settings");
-    check(!info.get_properties && !info.update, "No native editor or live settings replacement");
+    check(info.get_properties && !info.update,
+          "Native properties are informational, not a settings replacement endpoint");
+    // Descriptor queries must work even without a live source instance.
+    for (auto* context : {static_cast<void*>(nullptr), source.get()}) {
+        const std::unique_ptr<obs_properties_t, decltype(&obs_properties_destroy)> props{
+            info.get_properties(context), obs_properties_destroy};
+        check(bool(props), "Host owns an independently allocated descriptor list");
+        auto* property = obs_properties_first(props.get());
+        check(property && obs_property_text_type(property) == OBS_TEXT_INFO &&
+                  obs_property_text_info_word_wrap(property),
+              "Only a wrapped read-only instruction");
+        check(std::string(obs_property_description(property)).find("Tools > Edit playlist") !=
+                      std::string::npos &&
+                  std::string(obs_property_name(property)) != obs::configuration_key,
+              "Instruction identifies the editor without exposing JSON");
+        check(!obs_property_next(&property), "No additional native controls");
+    }
+    check(std::string(obs_data_get_string(settings.get(), "playlist_manager_info")).empty(),
+          "Instruction does not create a persisted setting");
     check(info.media_get_state(source.get()) == OBS_MEDIA_STATE_STOPPED,
           "Idle parent is restartable by the OBS toolbar");
 
@@ -194,6 +215,24 @@ void source_contract() {
     check(fake_obs::source(0).media_started_signals == 1,
           "Resume is not a second start of the same playback attempt");
 
+    // A native manual pause is an operation on this attempt, not a persistent
+    // override of the configured activation policy.
+    info.media_play_pause(source.get(), true);
+    pump(info, source.get(), [&] { return decoder.pause_requests.back(); });
+    decoder.state = OBS_MEDIA_STATE_PAUSED;
+    pump(info, source.get(),
+         [&] { return info.media_get_state(source.get()) == OBS_MEDIA_STATE_PAUSED; });
+    info.deactivate(source.get());
+    pump(info, source.get(), [&] { return !access->snapshot()->state.source_active; });
+    info.activate(source.get());
+    pump(info, source.get(),
+         [&] { return access->snapshot()->state.source_active && !decoder.pause_requests.back(); });
+    decoder.state = OBS_MEDIA_STATE_PLAYING;
+    pump(info, source.get(),
+         [&] { return info.media_get_state(source.get()) == OBS_MEDIA_STATE_PLAYING; });
+    check(access->snapshot()->state.token == first_token && decoder.releases == 0,
+          "Manual pause is resumed on the next real activation");
+
     info.media_set_time(source.get(), 3000);
     pump(info, source.get(), [&] { return !decoder.seeks.empty(); });
     check(decoder.seeks.back() == 3000, "Native seek reaches decoder");
@@ -212,12 +251,48 @@ void source_contract() {
     check(access->snapshot()->state.token != first_token,
           "Editor playback has a fresh token and notifies the native toolbar");
 
+    // Reproduce the reported live policy transition with the same source.
+    const LifecyclePolicy stop_only{VisibilityBehavior::stop_when_inactive,
+                                    ReactivationBehavior::current_item};
+    check(access->post(SetLifecyclePolicy{stop_only}), "Stop-only policy accepted");
+    pump(info, source.get(), [&] { return access->snapshot()->state.lifecycle == stop_only; });
+    const auto previous_token = access->snapshot()->state.token;
+    const auto previous_item = access->snapshot()->state.current;
+    info.deactivate(source.get());
+    pump(info, source.get(), [&] {
+        return !access->snapshot()->state.source_active && !access->snapshot()->state.token &&
+               next_decoder.releases == 1;
+    });
+    const LifecyclePolicy stop_reactivate{VisibilityBehavior::stop_and_reactivate,
+                                          ReactivationBehavior::current_item};
+    check(access->post(SetLifecyclePolicy{stop_reactivate}), "Hidden policy edit accepted");
+    pump(info, source.get(),
+         [&] { return access->snapshot()->state.lifecycle == stop_reactivate; });
+    check(!access->snapshot()->state.token && fake_obs::source_count() == 3,
+          "Changing the hidden stopped source does not open a decoder");
+    info.activate(source.get());
+    pump(info, source.get(), [&] {
+        const auto token = access->snapshot()->state.token;
+        return fake_obs::source_count() >= 4 && token && token != previous_token;
+    });
+    auto& reactivated_decoder = fake_obs::source(3);
+    check(access->snapshot()->state.current == previous_item,
+          "Next activation reloads the surviving checkpoint exactly once");
+    reactivated_decoder.duration = 8000;
+    reactivated_decoder.state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::audio(3);
+    pump(info, source.get(), [&] { return fake_obs::source(0).media_started_signals == 3; });
+    check(fake_obs::source_count() == 4, "Exactly one decoder opens on reactivation");
+    check(access->post(SetLifecyclePolicy{lifecycle}), "Restore policy for persistence test");
+    pump(info, source.get(), [&] { return access->snapshot()->state.lifecycle == lifecycle; });
+
     info.save(source.get(), settings.get());
     source.reset();
     check(!access->connected() && !registry->find(parent.get()) && !access->post(Start{}) &&
               !access->post_fence() && access->snapshot(),
           "Editor survives detach without runtime access");
-    check(next_decoder.releases == 1 && fake_obs::callback_count() == 0,
+    check(next_decoder.releases == 1 && reactivated_decoder.releases == 1 &&
+              fake_obs::callback_count() == 0,
           "Destroy retires live decoder and removes global tick");
 
     // 5. Restore the same JSON, without retaining any earlier runtime or decoder.

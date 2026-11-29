@@ -11,6 +11,16 @@
 struct obs_data {
     fake_obs::Settings values;
 };
+struct obs_property {
+    std::string name;
+    std::string description;
+    obs_text_type type;
+    bool wrap = false;
+    obs_property* next = nullptr;
+};
+struct obs_properties {
+    std::vector<std::unique_ptr<obs_property>> entries;
+};
 struct signal_handler {
     signal_callback_t callback = nullptr;
     void* data = nullptr;
@@ -296,4 +306,42 @@ void obs_register_source(const obs_source_info* info) {
     if (registered.free_type_data)
         registered.free_type_data(registered.type_data);
     registered = *info;
+}
+
+obs_properties_t* obs_properties_create() {
+    return new obs_properties;
+}
+void obs_properties_destroy(obs_properties_t* props) {
+    delete props;
+}
+obs_property_t* obs_properties_add_text(obs_properties_t* props, const char* name,
+                                        const char* description, obs_text_type type) {
+    auto entry = std::make_unique<obs_property>(obs_property{name, description, type});
+    auto* result = entry.get();
+    if (!props->entries.empty())
+        props->entries.back()->next = result;
+    props->entries.push_back(std::move(entry));
+    return result;
+}
+void obs_property_text_set_info_word_wrap(obs_property_t* prop, bool wrap) {
+    prop->wrap = wrap;
+}
+obs_property_t* obs_properties_first(obs_properties_t* props) {
+    return props->entries.empty() ? nullptr : props->entries.front().get();
+}
+bool obs_property_next(obs_property_t** prop) {
+    *prop = (*prop)->next;
+    return *prop != nullptr;
+}
+const char* obs_property_name(obs_property_t* prop) {
+    return prop->name.c_str();
+}
+const char* obs_property_description(obs_property_t* prop) {
+    return prop->description.c_str();
+}
+obs_text_type obs_property_text_type(obs_property_t* prop) {
+    return prop->type;
+}
+bool obs_property_text_info_word_wrap(obs_property_t* prop) {
+    return prop->wrap;
 }
