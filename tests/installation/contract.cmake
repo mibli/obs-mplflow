@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Contract: installation is relocatable and stages exactly one module, its
-# data directory and documentation, not private libraries or development tools.
+# data directory and license, not repository docs, private libraries or tools.
 # Plan: configure the same install helper for legacy and modern SDK versions,
 # exercise explicit layout selection and custom destinations, then verify the
 # staged manifest and a prefix override. No host paths are modified.
@@ -37,11 +37,7 @@ function(check_layout name sdk layout module_dir data_dir)
   endif()
   file(GLOB_RECURSE actual RELATIVE "${root}" "${root}/*")
   set(expected "${module_dir}/obs-mplflow.so" "${data_dir}/README.md"
-    share/doc/obs-mplflow/README.md
-    share/doc/obs-mplflow/BUILDING.md share/doc/obs-mplflow/LICENSE
-    share/doc/obs-mplflow/docs/CONTRACTS.md share/doc/obs-mplflow/docs/DESIGN.md
-    share/doc/obs-mplflow/docs/OBS_BACKEND.md share/doc/obs-mplflow/docs/OBS_BACKEND_HISTORY.md
-    share/doc/obs-mplflow/docs/DEVELOPMENT_HISTORY.md share/licenses/obs-mplflow/LICENSE)
+    share/licenses/obs-mplflow/LICENSE)
   list(SORT actual)
   list(SORT expected)
   if(NOT actual STREQUAL expected OR EXISTS "${stage}/usr")

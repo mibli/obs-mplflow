@@ -35,4 +35,4 @@ See [contracts](CONTRACTS.md) for behavioral guarantees and corresponding tests.
 
 ## Distribution boundary
 
-Only the loadable OBS module and its data directory/documentation are installed on Linux. Private libraries linked into the module are static archives, not installed SDKs. GNUInstallDirs and SDK-selected OBS layouts keep packaging separate from domain/application code; package staging does not modify user configuration. The standalone preview remains a development tool.
+Only the loadable OBS module and its data directory and license are installed on Linux. Private libraries linked into the module are static archives, not installed SDKs. GNUInstallDirs and SDK-selected OBS layouts keep packaging separate from domain/application code; package staging does not modify user configuration. The standalone preview remains a development tool.

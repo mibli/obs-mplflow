@@ -6,3 +6,6 @@
 This directory is part of the installed OBS module layout. It is reserved for
 module resources such as localization catalogs. It is not a user configuration
 or playlist storage directory.
+
+Project, installation instructions and documentation:
+https://github.com/mibli/obs-mplflow

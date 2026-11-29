@@ -2,16 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 pkgname=obs-mplflow
-pkgver=0.0.33
+pkgver=@VERSION@
 pkgrel=1
 pkgdesc='Media playlist source for OBS Studio with automated scene transitions'
 arch=('x86_64')
 license=('GPL-3.0-or-later')
 depends=('obs-studio' 'qt6-base' 'ffmpeg' 'glibc' 'libgcc' 'libstdc++')
 makedepends=('cmake' 'ninja' 'boost')
-# Local pre-release bundle. Set url and the hosted source before AUR submission.
-source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('f61800f72ed82ffaaf885ecdef42e43b27c8f6fab8871f85a8c5e901657f323a')
+url='https://github.com/mibli/obs-mplflow'
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Filled from the published archive by prepare-release.sh.
+sha256sums=('@SHA256@')
 
 build() {
   cmake -S "$srcdir/$pkgname-$pkgver" -B "$srcdir/build" -G Ninja \

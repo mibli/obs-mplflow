@@ -33,7 +33,7 @@ Choose **Add → URL…** and enter a direct `http://` or `https://` media addre
 
 ## Installation
 
-Build and install with CMake or the local Arch Linux package recipe using [BUILDING.md](BUILDING.md). Linux is the tested host platform; the AUR package is prepared for local testing, not published yet. Windows validation is planned. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
+Build and install with CMake or the Arch Linux package recipe using [BUILDING.md](BUILDING.md). Linux is the tested host platform; the Arch package has passed local host testing; AUR publication is pending. Windows validation is planned. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
 
 ## Known limitations
 
@@ -44,7 +44,7 @@ Build and install with CMake or the local Arch Linux package recipe using [BUILD
 
 ## Roadmap
 
-- Validate the Arch package on a live host and publish the first release/AUR package.
+- Publish the tagged Arch package to the AUR.
 - Lua-compatible playback, metadata and timing notifications and procedures.
 - Optional localization and Windows verification.
 

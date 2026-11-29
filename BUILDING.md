@@ -33,7 +33,7 @@ both methods. Restart OBS and inspect its log for `obs-mplflow.so`.
 
 The install rules use `GNUInstallDirs`, install only the loadable module, its
 required data directory (with a resource README so packaging tools do not drop
-an empty directory), public documentation and license, and honor
+an empty directory), the GPL license (repository documentation stays online), and honor
 `DESTDIR` and `cmake --install --prefix`. No test executable, standalone preview,
 private static library, fixture, or user configuration is installed.
 
@@ -78,9 +78,9 @@ its sources in a backed-up scene collection.
 
 ### Arch Linux / AUR preparation
 
-The development package recipe is under `packaging/aur/`. The companion v33
-packaging bundle contains the recipe, `.SRCINFO` and checksummed local source
-tarball. Extract it, enter that directory and run `makepkg -si` as your normal
+The release recipe template is under `packaging/aur/`. Generate a checksummed
+recipe from a published GitHub tag using `prepare-release.sh` as described in
+that directory, then run `makepkg -si` in the generated directory as your normal
 user. Close OBS before installing/upgrading and remove the old manual module
 first. See `packaging/aur/README.md` in the source tree for dependencies,
 clean-chroot testing, uninstallation and the release/AUR submission checklist.
