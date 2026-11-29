@@ -22,7 +22,10 @@ makepkg -si
 
 The generator downloads the tag archive, checks its expected source root,
 computes SHA-256, verifies the source with makepkg and generates `.SRCINFO`.
-It requires a new output directory. The generated recipe and `.SRCINFO` belong
+It accepts a new directory or an existing AUR checkout and updates only
+`PKGBUILD` and `.SRCINFO` after verification. Review the diff before committing;
+any cached source archive for the same version must still match the checksum.
+The generated recipe and `.SRCINFO` belong
 in the separate AUR repository, not in the source tag: including an archive's
 own checksum in that archive creates a self-reference. Never use `SKIP` for a
 release tarball or move a published tag. Generating for `0.0.33` builds that

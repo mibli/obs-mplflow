@@ -4,6 +4,11 @@
 # Building MPLFlow
 
 Requires CMake 3.20+, a C++20 compiler, threads, Boost 1.75+ (JSON), Qt 6 Widgets and the installed libobs and OBS frontend SDKs for the full plugin. Optional metadata extraction uses pkg-config and FFmpeg development libraries. Qt Test is required when building Qt tests. OBS 32.2.2 is the historical host reference, not a pinned SDK requirement.
+Boost.JSON is compiled from its headers in a dedicated translation unit; GCC
+LTO is disabled only for that vendor implementation to avoid the observed
+array-relocation diagnostics. Our codec retains ordinary optimization and
+diagnostics. No shared Boost.JSON dependency is introduced. An available Lua
+interpreter enables the optional standalone overlay contract test.
 
 Acceptance mode is recommended for native playback; strict mode remains the default. Set `BUILD_METADATA_PROVIDER=OFF` to omit metadata extraction.
 

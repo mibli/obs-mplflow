@@ -5,6 +5,7 @@
 #include "adapters/obs/editor_registry.hpp"
 #include "adapters/obs/obs_output.hpp"
 #include "adapters/obs/obs_player.hpp"
+#include "adapters/obs/scripting.hpp"
 #include "adapters/obs/source_settings.hpp"
 #include "application/playback/controller_runtime.hpp"
 
@@ -51,6 +52,12 @@ class Source final {
             throw std::runtime_error("MPLFlow source registry unavailable");
         registry_ = *registry;
         registry_->add(parent_, access_, read_completion_action(data));
+        try {
+            register_snapshot_procedure(parent_, *runtime_);
+        } catch (...) {
+            registry_->remove(parent_);
+            throw;
+        }
     }
 
     ~Source() {
@@ -110,15 +117,15 @@ class Source final {
             }
             emit_completion(event, current);
         }
-        if (runtime_->failure())
-            return;
         const auto published = snapshot();
+        const bool failed = bool(runtime_->failure());
         const auto& s = published->state;
-        if (s.session == SessionState::active && s.token &&
+        if (!failed && s.session == SessionState::active && s.token &&
             s.player.state == PlayerState::playing && started_token_ != s.token) {
             started_token_ = s.token;
             obs_source_media_started(parent_);
         }
+        notifier_.publish(parent_, published, failed);
     }
 
     [[nodiscard]] obs_media_state state() const {
@@ -174,6 +181,7 @@ class Source final {
     obs_source_t* parent_;
     std::shared_ptr<EditorRegistry> registry_;
     std::shared_ptr<RuntimeAccess> access_;
+    SnapshotNotifier notifier_;
     std::optional<PlaybackToken> started_token_; // Parent video thread only.
 };
 
@@ -334,6 +342,8 @@ bool obs_module_load() {
     try {
         if (!signal_handler_add(obs_get_signal_handler(), playlist::obs::completion_signal_decl))
             throw std::runtime_error("MPLFlow completion signal registration failed");
+        if (!playlist::obs::register_snapshot_signal())
+            throw std::runtime_error("MPLFlow snapshot signal registration failed");
         auto registry = std::make_shared<playlist::obs::EditorRegistry>();
         playlist::obs::register_source(registry);
 #ifdef PLAYLIST_OBS_QT_EDITOR

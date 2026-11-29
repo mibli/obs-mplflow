@@ -38,7 +38,8 @@ Global libobs signal `mplflow_session_completed`:
 | reason | string (`item_limit` or `traversal_exhausted`) |
 | source_active, streaming_established, current | bool |
 
-Delivered synchronously on the video thread. Copy borrowed values before returning; do not block, reenter transport or invoke frontend functions from the callback. Queue work and revalidate on the GUI thread. Historical events have `current=false`; native media-ended is current-only. No durable external delivery guarantee. Lua compatibility is not yet verified.
+Delivered synchronously on the video thread. Copy borrowed values before returning; do not block, reenter transport or invoke frontend functions from the callback. Queue work and revalidate on the GUI thread. Historical events have `current=false`; native media-ended is current-only. No durable external delivery guarantee. See [public scripting API](SCRIPTING.md) for the read-only snapshot procedure and
+coalesced state signal. Actual obslua runtime delivery remains unverified.
 
 ## Scene automation
 

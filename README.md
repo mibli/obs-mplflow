@@ -15,6 +15,7 @@ A media playlist source for OBS Studio, designed for music, videos and automated
 - Independent playlist sources with visibility and reactivation policies.
 - Optional automatic scene switching when a playback session completes.
 - Playlist Manager for editing and monitoring playback without leaving OBS.
+- Public scripting API and example Lua countdown / Now Playing overlay.
 
 ## Example: two songs before going live
 
@@ -31,6 +32,12 @@ Manual skips do not count toward the completion limit. The remaining time is an 
 
 Choose **Add → URL…** and enter a direct `http://` or `https://` media address. Use 100% playback speed for playlists containing URLs. A live stream may have no known duration and can continue until stopped or skipped. The URL is saved with the playlist; do not include private credentials in URLs you intend to share.
 
+## Scripting
+
+Use the [example overlay](examples/mplflow-overlay.lua) to display current track
+and remaining session time in ordinary OBS text sources. See the [API guide](docs/SCRIPTING.md)
+for setup, snapshot fields, notifications and native transport controls.
+
 ## Installation
 
 Build and install with CMake or the Arch Linux package recipe using [BUILDING.md](BUILDING.md). Linux is the tested host platform; the Arch package has passed local host testing; AUR publication is pending. Windows validation is planned. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
@@ -45,7 +52,6 @@ Build and install with CMake or the Arch Linux package recipe using [BUILDING.md
 ## Roadmap
 
 - Publish the tagged Arch package to the AUR.
-- Lua-compatible playback, metadata and timing notifications and procedures.
 - Optional localization and Windows verification.
 
 ## Development and credits

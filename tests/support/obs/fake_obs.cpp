@@ -28,10 +28,14 @@ struct signal_handler {
     signal_callback_t callback = nullptr;
     void* data = nullptr;
 };
+struct proc_handler {
+    std::map<std::string, std::pair<proc_handler_proc_t, void*>> procedures;
+};
 struct obs_source {
     fake_obs::Source view;
     bool invalid = false;
     mutable signal_handler signals;
+    mutable proc_handler procedures;
     obs_source_audio_capture_t audio = nullptr;
     void* audio_data = nullptr;
 };
@@ -56,7 +60,15 @@ std::function<void()> release_hook;
 audio_output audio_context;
 video_output video_context;
 signal_handler global_signals;
-std::string global_declaration;
+std::map<std::string, signal_handler> global_callbacks;
+std::map<std::string, std::string> global_declarations;
+
+std::string declaration_name(const char* declaration) {
+    const std::string text = declaration;
+    const auto start = text.find(' ');
+    const auto end = text.find('(');
+    return text.substr(start + 1, end - start - 1);
+}
 } // namespace
 
 namespace fake_obs {
@@ -73,7 +85,8 @@ void reset() {
         registered.free_type_data(registered.type_data);
     registered = {};
     global_signals = {};
-    global_declaration.clear();
+    global_declarations.clear();
+    global_callbacks.clear();
     ticks.clear();
     sources.clear();
     available = true;
@@ -209,15 +222,30 @@ signal_handler_t* obs_get_signal_handler() {
     return &global_signals;
 }
 bool signal_handler_add(signal_handler_t* handler, const char* declaration) {
-    if (handler != &global_signals || !global_declaration.empty())
+    if (handler != &global_signals)
         return false;
-    global_declaration = declaration;
-    return true;
+    return global_declarations.emplace(declaration_name(declaration), declaration).second;
 }
 void signal_handler_signal(signal_handler_t* handler, const char* signal, calldata_t* params) {
-    if (handler == &global_signals &&
-        global_declaration.starts_with(std::string("void ") + signal + "(") && handler->callback)
-        handler->callback(handler->data, params);
+    if (handler == &global_signals) {
+        const auto found = global_callbacks.find(signal);
+        if (found != global_callbacks.end() && found->second.callback)
+            found->second.callback(found->second.data, params);
+    }
+}
+proc_handler_t* obs_source_get_proc_handler(const obs_source_t* source) {
+    return &source->procedures;
+}
+void proc_handler_add(proc_handler_t* handler, const char* declaration,
+                      proc_handler_proc_t callback, void* data) {
+    handler->procedures.emplace(declaration_name(declaration), std::make_pair(callback, data));
+}
+bool proc_handler_call(proc_handler_t* handler, const char* name, calldata_t* params) {
+    const auto found = handler->procedures.find(name);
+    if (found == handler->procedures.end())
+        return false;
+    found->second.first(found->second.second, params);
+    return true;
 }
 void calldata_set_ptr(calldata_t* params, const char* name, void* value) {
     params->values[name] = value;
@@ -227,6 +255,12 @@ void calldata_set_string(calldata_t* params, const char* name, const char* value
 }
 void calldata_set_bool(calldata_t* params, const char* name, bool value) {
     params->values[name] = value;
+}
+void calldata_set_int(calldata_t* params, const char* name, long long value) {
+    params->values[name] = value;
+}
+long long calldata_int(const calldata_t* params, const char* name) {
+    return std::get<long long>(params->values.at(name));
 }
 void calldata_free(calldata_t* params) {
     params->values.clear();
@@ -245,15 +279,22 @@ signal_handler_t* obs_source_get_signal_handler(const obs_source_t* source) {
 }
 void signal_handler_connect(signal_handler_t* handler, const char* signal,
                             signal_callback_t callback, void* data) {
-    if (std::string{signal} == "media_ended" ||
-        (handler == &global_signals &&
-         global_declaration.starts_with(std::string("void ") + signal + "("))) {
+    if (handler == &global_signals) {
+        if (global_declarations.contains(signal))
+            global_callbacks[signal] = {callback, data};
+    } else if (std::string{signal} == "media_ended") {
         handler->callback = callback;
         handler->data = data;
     }
 }
-void signal_handler_disconnect(signal_handler_t* handler, const char*, signal_callback_t callback,
-                               void* data) {
+void signal_handler_disconnect(signal_handler_t* handler, const char* signal,
+                               signal_callback_t callback, void* data) {
+    if (handler == &global_signals) {
+        const auto found = global_callbacks.find(signal);
+        if (found == global_callbacks.end())
+            return;
+        handler = &found->second;
+    }
     if (handler->callback == callback && handler->data == data) {
         handler->callback = nullptr;
         handler->data = nullptr;

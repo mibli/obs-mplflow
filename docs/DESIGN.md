@@ -31,6 +31,14 @@ Typed configuration captures acknowledged state, including identity high-water m
 
 `SessionCompleted` is an application fact, optionally queued by the runtime. The OBS source publishes it on the video thread; frontend automation consumes a separate mailbox on the GUI thread. The controller knows nothing about scenes. Scene UUID reconciliation and validation occur only in the frontend. No private OBS widgets are modified.
 
+The OBS scripting adapter projects one immutable runtime publication into scalar
+calldata through a source-scoped procedure. A video-thread notifier compares the
+previous publication and emits coalesced playback/track/metadata/display-clock
+changes; the FIFO completion event remains separate. No scripting types or
+callbacks enter the controller. Source-scoped procedure invocation requires a
+strong source reference; signals borrow their source pointer only for the call.
+See [scripting API](SCRIPTING.md) for schemas and threading.
+
 See [contracts](CONTRACTS.md) for behavioral guarantees and corresponding tests. Historical reasoning and version-specific API evidence are retained in [backend history](OBS_BACKEND_HISTORY.md).
 
 ## Distribution boundary

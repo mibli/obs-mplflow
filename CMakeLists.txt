@@ -44,7 +44,15 @@ target_link_libraries(playlist-persistence PUBLIC playlist-application)
 option(BUILD_JSON_CODEC "Build JSON configuration codec" ON)
 if(BUILD_JSON_CODEC)
   find_package(Boost 1.75 REQUIRED CONFIG)
-  add_library(playlist-json-codec STATIC src/adapters/persistence/json_codec.cpp)
+  add_library(playlist-json-codec STATIC src/adapters/persistence/json_codec.cpp
+    src/adapters/persistence/boost_json.cpp)
+  # GCC can diagnose Boost.JSON array relocation incorrectly during LTO.
+  # Keep the third-party implementation out of cross-TU optimization, without
+  # disabling diagnostics or LTO for our own codec or any other code.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(src/adapters/persistence/boost_json.cpp
+      PROPERTIES COMPILE_OPTIONS "-fno-lto")
+  endif()
   target_link_libraries(playlist-json-codec PUBLIC playlist-persistence PRIVATE Boost::headers)
   target_compile_definitions(playlist-json-codec PRIVATE BOOST_JSON_NO_LIB)
 endif()
@@ -58,7 +66,7 @@ if(BUILD_OBS_PLUGIN)
   if(NOT BUILD_JSON_CODEC)
     message(FATAL_ERROR "BUILD_OBS_PLUGIN requires BUILD_JSON_CODEC for source persistence")
   endif()
-  add_library(obs-mplflow MODULE src/adapters/obs/obs_source.cpp src/adapters/obs/source_settings.cpp)
+  add_library(obs-mplflow MODULE src/adapters/obs/obs_source.cpp src/adapters/obs/source_settings.cpp src/adapters/obs/scripting.cpp)
   target_link_libraries(obs-mplflow PRIVATE playlist-obs-player playlist-json-codec playlist-discovery-worker OBS::libobs Threads::Threads)
   set_target_properties(obs-mplflow PROPERTIES PREFIX "")
   if(OBS_ACCEPT_UNVERIFIED_ENDS)
@@ -76,7 +84,7 @@ if(BUILD_TESTING)
   set_tests_properties(obs-player-contract-tests PROPERTIES TIMEOUT 20)
   if(BUILD_JSON_CODEC)
     add_executable(obs-source-contract-tests tests/obs_source.cpp tests/support/obs/fake_obs.cpp
-      src/adapters/obs/obs_source.cpp src/adapters/obs/source_settings.cpp
+      src/adapters/obs/obs_source.cpp src/adapters/obs/source_settings.cpp src/adapters/obs/scripting.cpp
       src/adapters/obs/obs_player.cpp src/adapters/obs/obs_output.cpp)
     target_include_directories(obs-source-contract-tests PRIVATE tests/support/obs)
     if(OBS_ACCEPT_UNVERIFIED_ENDS)
@@ -192,4 +200,24 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
       "-DTEST_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installation/contract.cmake")
+endif()
+
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # The release-generator test uses local curl/makepkg doubles and real hashing.
+  find_program(MPLFLOW_BASH bash)
+  if(MPLFLOW_BASH)
+    add_test(NAME release-preparation-contract-tests
+      COMMAND "${MPLFLOW_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/packaging/prepare_release.sh"
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/aur/prepare-release.sh")
+  endif()
+endif()
+
+if(BUILD_TESTING)
+  # The example is optional and has no Lua dependency in the plugin itself.
+  find_program(MPLFLOW_LUA NAMES luajit lua lua5.4 lua5.3 lua5.2 lua5.1)
+  if(MPLFLOW_LUA)
+    add_test(NAME scripting-overlay-contract-tests
+      COMMAND "${MPLFLOW_LUA}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/overlay.lua"
+        "${CMAKE_CURRENT_SOURCE_DIR}/examples/mplflow-overlay.lua")
+  endif()
 endif()

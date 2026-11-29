@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "adapters/obs/editor_registry.hpp"
+#include "adapters/obs/scripting.hpp"
 #include "adapters/obs/source_settings.hpp"
 #include "adapters/persistence/json_codec.hpp"
 #include "support/obs/fake_obs.hpp"
@@ -102,7 +103,7 @@ void completion_signal_contract() {
              [&] { return access->snapshot()->state.player.state == PlayerState::playing; });
     };
     ready(1);
-    const auto token = *access->snapshot()->state.token;
+    [[maybe_unused]] const auto token = *access->snapshot()->state.token;
     fake_obs::source(1).state = OBS_MEDIA_STATE_ENDED;
     fake_obs::ended(1);
     pump(info, source.get(), [&] {
@@ -265,8 +266,8 @@ void remote_source_contract() {
     using ParentRef = std::unique_ptr<obs_source_t, decltype(&obs_source_release)>;
     using SourceRef = std::unique_ptr<void, decltype(info.destroy)>;
     const DataRef settings{obs_data_create(), obs_data_release};
-    const ParentRef parent{obs_source_create_private("parent", "parent", settings.get()),
-                           obs_source_release};
+    ParentRef parent{obs_source_create_private("parent", "parent", settings.get()),
+                     obs_source_release};
     SourceRef source{info.create(settings.get(), parent.get()), info.destroy};
     check(bool(source), "Empty source creates");
     const auto registry = *static_cast<std::shared_ptr<obs::EditorRegistry>*>(info.type_data);
@@ -284,6 +285,7 @@ void remote_source_contract() {
           "Off-scene URL edits perform no decoder open and detach on destruction");
 
     // Restore the same configuration, then start with native controls.
+    parent.reset(obs_source_create_private("parent", "restored", settings.get()));
     source.reset(info.create(settings.get(), parent.get()));
     check(bool(source), "URL source restores");
     const auto restored = registry->find(parent.get());
@@ -292,21 +294,29 @@ void remote_source_contract() {
     check(media && media->id == id && std::get<RemoteMedia>(media->location).url == url,
           "OBS settings preserve URL identity and full query");
     info.media_restart(source.get());
-    pump(info, source.get(), [&] { return fake_obs::source_count() == 2; });
-    auto& decoder = fake_obs::source(1);
+    pump(info, source.get(), [&] { return fake_obs::source_count() == 3; });
+    auto& decoder = fake_obs::source(2);
     check(std::get<std::string>(decoder.settings.at("input")) == url &&
               !std::get<bool>(decoder.settings.at("is_local_file")),
           "Restored URL reaches private network decoder");
     decoder.state = OBS_MEDIA_STATE_PLAYING;
-    decoder.duration = 30000;
     decoder.position = 1000;
-    fake_obs::audio(1);
+    fake_obs::audio(2);
     pump(info, source.get(),
          [&] { return restored->snapshot()->state.player.state == PlayerState::playing; });
+    calldata_t unknown{};
+    check(proc_handler_call(obs_source_get_proc_handler(parent.get()), obs::snapshot_procedure,
+                            &unknown) &&
+              calldata_bool(&unknown, "valid") && calldata_int(&unknown, "duration_ms") == -1 &&
+              calldata_int(&unknown, "track_remaining_ms") == -1 &&
+              std::string_view(calldata_string(&unknown, "session_remaining_kind")) == "unknown",
+          "Live remote stream retains unknown duration and remaining time in public snapshot");
+    decoder.duration = 30000;
+    pump(info, source.get(), [&] { return info.media_get_duration(source.get()) == 30000; });
     check(info.media_get_duration(source.get()) == 30000 &&
               !restored->snapshot()->state.player.seekable,
           "Observed finite URL duration does not grant seeking");
-    check(fake_obs::wait_for_audio(0, 1), "Remote decoder forwards parent audio");
+    check(fake_obs::wait_for_audio(1, 1), "Remote decoder forwards parent audio");
     info.media_set_time(source.get(), 15000);
     const auto fence = restored->post_fence();
     check(fence.has_value(), "Native seek fence accepted");
@@ -318,14 +328,203 @@ void remote_source_contract() {
         return restored->snapshot()->state.session == SessionState::stopped &&
                decoder.releases == 1;
     });
-    fake_obs::ended(1);
+    fake_obs::ended(2);
     info.video_tick(source.get(), 0.016f);
     check(decoder.seeks.empty() && restored->snapshot()->state.completed_items == 0 &&
-              fake_obs::source(0).media_ended_signals == 0,
+              fake_obs::source(1).media_ended_signals == 0,
           "Native seek is ignored and explicit stop does not complete the session");
     source.reset();
     check(!restored->connected() && fake_obs::callback_count() == 0,
           "Remote source teardown detaches editor and removes tick");
+}
+
+// Contract: scripting is a read-only projection of one immutable runtime
+// publication, scoped to the parent source. The coalesced signal describes that
+// very publication, not an independent decoder query or an ordered event log.
+// First test two independent sources and empty-state sentinels, then exercise
+// real host callbacks, metadata edits, display-clock sampling and token retirement.
+void scripting_contract() {
+    fake_obs::reset();
+    check(obs_module_load(), "Module registers scripting interface");
+    const auto& info = fake_obs::registered_source();
+    using DataRef = std::unique_ptr<obs_data_t, decltype(&obs_data_release)>;
+    using ParentRef = std::unique_ptr<obs_source_t, decltype(&obs_source_release)>;
+    using SourceRef = std::unique_ptr<void, decltype(info.destroy)>;
+    const DataRef settings{obs_data_create(), obs_data_release};
+    const ParentRef parent{obs_source_create_private("parent", "one", settings.get()),
+                           obs_source_release};
+    const ParentRef other{obs_source_create_private("parent", "two", settings.get()),
+                          obs_source_release};
+    SourceRef source{info.create(settings.get(), parent.get()), info.destroy};
+    const SourceRef independent{info.create(settings.get(), other.get()), info.destroy};
+    check(bool(source) && bool(independent), "Two independent runtimes");
+    const auto registry = *static_cast<std::shared_ptr<obs::EditorRegistry>*>(info.type_data);
+    const auto access = registry->find(parent.get());
+
+    const auto read = [](obs_source_t* source) {
+        calldata_t data{};
+        check(proc_handler_call(obs_source_get_proc_handler(source), obs::snapshot_procedure,
+                                &data) &&
+                  calldata_bool(&data, "valid"),
+              "Source-scoped procedure returns a valid publication");
+        check(calldata_int(&data, "api_version") == 1, "Public schema version");
+        return data;
+    };
+    const auto text = [](const calldata_t& data, const char* field) {
+        return std::string(calldata_string(&data, field));
+    };
+    const auto number = [](const calldata_t& data, const char* field) {
+        return calldata_int(&data, field);
+    };
+    const auto idle = read(parent.get());
+    check(text(idle, "session_state") == "idle" && text(idle, "token").empty() &&
+              text(idle, "item_id").empty() &&
+              text(idle, "session_remaining_kind") == "unavailable" &&
+              number(idle, "elapsed_ms") == -1 && number(idle, "session_remaining_ms") == -1,
+          "Empty snapshot distinguishes unavailable values from zero");
+    calldata_t unavailable{};
+    check(!proc_handler_call(obs_source_get_proc_handler(other.get()), "not_a_procedure",
+                             &unavailable),
+          "Unknown procedure is not a successful query");
+
+    // Subscribe to the actual global callback. The API double copies calldata
+    // here just as a script must copy scalar values before returning.
+    std::vector<calldata_t> notices;
+    const auto callback = +[](void* data, calldata_t* params) {
+        static_cast<std::vector<calldata_t>*>(data)->push_back(*params);
+    };
+    signal_handler_connect(obs_get_signal_handler(), obs::snapshot_signal, callback, &notices);
+    info.video_tick(source.get(), 0.016f);
+    check(notices.size() == 1 && calldata_ptr(&notices.back(), "source") == parent.get() &&
+              calldata_bool(&notices.back(), "playback_changed") &&
+              calldata_bool(&notices.back(), "track_changed") &&
+              calldata_bool(&notices.back(), "metadata_changed") &&
+              calldata_bool(&notices.back(), "timing_changed"),
+          "First observed sample initializes all change categories");
+    info.video_tick(source.get(), 0.016f);
+    check(notices.size() == 1, "Repeated tick does not repeat notification");
+
+    // Configure two known durations and launch the first attempt through OBS.
+    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/one.mp3"}}}) &&
+              access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/two.mp3"}}}),
+          "Insert media");
+    pump(info, source.get(), [&] { return access->snapshot()->state.playlist->size() == 2; });
+    const auto configured = access->snapshot();
+    const auto first = configured->state.playlist->at(0)->id;
+    const auto second = configured->state.playlist->at(1)->id;
+    const Metadata one{"First", "Artist", "License", "Copyright", 10s};
+    const Metadata two{"Second", "", "", "", 20s};
+    check(access->post(EditCommand{UpdateMetadata{first, one}}) &&
+              access->post(EditCommand{UpdateMetadata{second, two}}),
+          "Set known metadata");
+    const auto fence = access->post_fence();
+    check(bool(fence), "Fence accepted");
+    pump(info, source.get(), [&] { return access->snapshot()->state.completed_fence >= *fence; });
+    info.media_restart(source.get());
+    pump(info, source.get(), [&] { return fake_obs::source_count() == 3; });
+    auto& decoder = fake_obs::source(2);
+    decoder.state = OBS_MEDIA_STATE_PLAYING;
+    decoder.duration = 10000;
+    decoder.position = 1200;
+    fake_obs::audio(2);
+    pump(info, source.get(),
+         [&] { return access->snapshot()->state.player.state == PlayerState::playing; });
+    info.video_tick(source.get(), 0.016f);
+    const auto playing = read(parent.get());
+    const auto token = text(playing, "token");
+    check(!token.empty() && text(playing, "item_id") == std::to_string(first) &&
+              text(playing, "player_state") == "playing" && text(playing, "title") == "First" &&
+              text(playing, "artist") == "Artist" && text(playing, "license") == "License" &&
+              number(playing, "metadata_duration_ms") == 10000 &&
+              number(playing, "elapsed_ms") == 1200 && number(playing, "duration_ms") == 10000 &&
+              text(playing, "track_remaining_kind") == "finite" &&
+              number(playing, "track_remaining_ms") == 8800 &&
+              number(playing, "session_remaining_ms") == 28800 &&
+              number(playing, "display_elapsed_ms") == 1000 &&
+              number(playing, "display_track_remaining_ms") == 9000 &&
+              number(playing, "display_session_remaining_ms") == 29000 &&
+              calldata_bool(&playing, "seekable"),
+          "Metadata, exact timeline and synchronized display estimates share one publication");
+    check(text(read(other.get()), "token").empty() && text(read(other.get()), "title").empty(),
+          "A second source cannot see the playing source's token or tags");
+    check(text(notices.back(), "token") == token && text(notices.back(), "title") == "First" &&
+              number(notices.back(), "elapsed_ms") == 1200,
+          "Notification carries values from its sampled publication");
+
+    // Subsecond position publications are queryable, not notification spam.
+    notices.clear();
+    decoder.position = 1500;
+    pump(info, source.get(), [&] { return access->snapshot()->state.player.position == 1500ms; });
+    info.video_tick(source.get(), 0.016f);
+    check(number(read(parent.get()), "elapsed_ms") == 1500 && notices.empty(),
+          "Subsecond query is fresh without a new display-clock notification");
+    decoder.position = 2200;
+    pump(info, source.get(), [&] { return access->snapshot()->state.player.position == 2200ms; });
+    info.video_tick(source.get(), 0.016f);
+    check(notices.size() == 1 && calldata_bool(&notices.back(), "timing_changed") &&
+              !calldata_bool(&notices.back(), "track_changed") &&
+              !calldata_bool(&notices.back(), "metadata_changed") &&
+              !calldata_bool(&notices.back(), "playback_changed") &&
+              number(notices.back(), "display_session_remaining_ms") == 28000,
+          "One display-clock notification with coherent timing and change flags");
+
+    // Unbounded looping remains distinct from an unknown finite session.
+    check(access->post(SetPlaybackPolicy{{false, true, std::nullopt}}), "Enable unlimited loop");
+    pump(info, source.get(), [&] { return access->snapshot()->state.policy.loop; });
+    const auto unlimited = read(parent.get());
+    check(text(unlimited, "session_remaining_kind") == "unbounded" &&
+              number(unlimited, "session_remaining_ms") == -1 &&
+              number(unlimited, "display_session_remaining_ms") == -1,
+          "Loop without limit publishes unbounded rather than unknown or zero");
+    check(access->post(SetPlaybackPolicy{{false, false, std::nullopt}}),
+          "Restore finite traversal");
+    pump(info, source.get(), [&] { return !access->snapshot()->state.policy.loop; });
+    info.video_tick(source.get(), 0.016f);
+
+    // A metadata-only edit and native pause keep the same attempt. An obsolete
+    // attempt cannot overwrite the next track, and a manual stop is not EOF.
+    notices.clear();
+    auto updated = one;
+    updated.title = "Updated";
+    check(access->post(EditCommand{UpdateMetadata{first, updated}}), "Edit live metadata");
+    pump(info, source.get(),
+         [&] { return access->snapshot()->state.playlist->at(0)->metadata.title == "Updated"; });
+    info.video_tick(source.get(), 0.016f);
+    check(notices.size() == 1 && calldata_bool(&notices.back(), "metadata_changed") &&
+              !calldata_bool(&notices.back(), "track_changed") &&
+              text(notices.back(), "token") == token && text(notices.back(), "title") == "Updated",
+          "Metadata update has no false track transition");
+    notices.clear();
+    info.media_play_pause(source.get(), true);
+    pump(info, source.get(), [&] { return !decoder.pause_requests.empty(); });
+    decoder.state = OBS_MEDIA_STATE_PAUSED;
+    pump(info, source.get(),
+         [&] { return access->snapshot()->state.player.state == PlayerState::paused; });
+    info.video_tick(source.get(), 0.016f);
+    check(notices.size() == 1 && calldata_bool(&notices.back(), "playback_changed") &&
+              text(notices.back(), "player_state") == "paused" &&
+              text(notices.back(), "token") == token,
+          "Observed pause notification preserves token");
+    info.media_next(source.get());
+    pump(info, source.get(), [&] { return fake_obs::source_count() == 4; });
+    info.video_tick(source.get(), 0.016f);
+    const auto next = read(parent.get());
+    check(text(next, "token") != token && text(next, "item_id") == std::to_string(second) &&
+              text(next, "title") == "Second" && calldata_bool(&notices.back(), "track_changed"),
+          "Native next starts a distinct attempt and publishes the selected track");
+    fake_obs::ended(2);
+    info.media_stop(source.get());
+    pump(info, source.get(),
+         [&] { return access->snapshot()->state.session == SessionState::stopped; });
+    info.video_tick(source.get(), 0.016f);
+    const auto stopped = read(parent.get());
+    check(text(stopped, "token").empty() && text(stopped, "session_state") == "stopped" &&
+              text(stopped, "completed_items") == "0" &&
+              number(stopped, "session_remaining_ms") == -1,
+          "Manual stop and stale callback retire token without completing");
+    signal_handler_disconnect(obs_get_signal_handler(), obs::snapshot_signal, callback, &notices);
+    source.reset();
+    check(!access->connected(), "Procedure does not extend source runtime ownership");
 }
 
 // Contract: production source callbacks compose one live runtime, decoder and
@@ -373,8 +572,8 @@ void source_contract() {
     const DataRef settings{obs_data_create(), obs_data_release};
     info.get_defaults(settings.get());
     obs_data_set_string(settings.get(), "unrelated_setting", "retain me");
-    const ParentRef parent{obs_source_create_private("parent", "parent", settings.get()),
-                           obs_source_release};
+    ParentRef parent{obs_source_create_private("parent", "parent", settings.get()),
+                     obs_source_release};
     SourceRef source{info.create(settings.get(), parent.get()), info.destroy};
     check(bool(source), "Source creates with empty settings");
     check(info.get_properties && !info.update,
@@ -595,6 +794,7 @@ void source_contract() {
           "Destroy retires live decoder and removes global tick");
 
     // 5. Restore the same JSON, without retaining any earlier runtime or decoder.
+    parent.reset(obs_source_create_private("parent", "restored", settings.get()));
     source.reset(info.create(settings.get(), parent.get()));
     check(bool(source), "Saved source restores");
     check(ids(saved()) == ids(reordered) && !saved().playback.shuffle &&
@@ -618,6 +818,7 @@ void source_contract() {
 
     // 6. Invalid persisted JSON is not interpreted as an empty playlist.
     obs_data_set_string(settings.get(), obs::configuration_key, "{invalid");
+    parent.reset(obs_source_create_private("parent", "restored", settings.get()));
     source.reset(info.create(settings.get(), parent.get()));
     check(!source, "Malformed configuration rejects creation");
     check(std::string(obs_data_get_string(settings.get(), obs::configuration_key)) == "{invalid",
@@ -635,9 +836,11 @@ int main() {
         completion_signal_contract();
         scene_action_contract();
         remote_source_contract();
+        scripting_contract();
         fake_obs::reset();
         std::cout << "PASS: registration, live editor access, native toolbar, transport, "
-                     "routing, JSON persistence, remote media, completion events and scene rule "
+                     "routing, JSON persistence, remote media, scripting, completion events and "
+                     "scene rule "
                      "contracts\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

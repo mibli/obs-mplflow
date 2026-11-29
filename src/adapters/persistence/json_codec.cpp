@@ -3,8 +3,8 @@
 
 #include "adapters/persistence/json_codec.hpp"
 
-// Compile Boost.JSON once in this optional adapter; no Boost types escape it.
-#include <boost/json/src.hpp>
+// No Boost types escape this optional adapter.
+#include <boost/json.hpp>
 #include <charconv>
 #include <stdexcept>
 

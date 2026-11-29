@@ -18,8 +18,10 @@ struct obs_data;
 using obs_data_t = obs_data;
 struct signal_handler;
 using signal_handler_t = signal_handler;
+struct proc_handler;
+using proc_handler_t = proc_handler;
 struct calldata {
-    std::map<std::string, std::variant<void*, std::string, bool>> values;
+    std::map<std::string, std::variant<void*, std::string, bool, long long>> values;
 };
 using calldata_t = calldata;
 struct audio_output;
@@ -85,6 +87,13 @@ void signal_handler_signal(signal_handler_t* handler, const char* signal, callda
 void calldata_set_ptr(calldata_t* params, const char* name, void* value);
 void calldata_set_string(calldata_t* params, const char* name, const char* value);
 void calldata_set_bool(calldata_t* params, const char* name, bool value);
+void calldata_set_int(calldata_t* params, const char* name, long long value);
+long long calldata_int(const calldata_t* params, const char* name);
+using proc_handler_proc_t = void (*)(void*, calldata_t*);
+proc_handler_t* obs_source_get_proc_handler(const obs_source_t* source);
+void proc_handler_add(proc_handler_t* handler, const char* declaration,
+                      proc_handler_proc_t callback, void* data);
+bool proc_handler_call(proc_handler_t* handler, const char* name, calldata_t* params);
 void calldata_free(calldata_t* params);
 void* calldata_ptr(const calldata_t* params, const char* name);
 const char* calldata_string(const calldata_t* params, const char* name);
