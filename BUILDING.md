@@ -5,26 +5,87 @@
 
 Requires CMake 3.20+, a C++20 compiler, threads, Boost 1.75+ (JSON), Qt 6 Widgets and the installed libobs and OBS frontend SDKs for the full plugin. Optional metadata extraction uses pkg-config and FFmpeg development libraries. Qt Test is required when building Qt tests. OBS 32.2.2 is the historical host reference, not a pinned SDK requirement.
 
+Acceptance mode is recommended for native playback; strict mode remains the default. Set `BUILD_METADATA_PROVIDER=OFF` to omit metadata extraction.
+
+## Native Linux installation
+
+For a system-wide installation, configure the build with the same prefix and
+library directory as your installed OBS (on Arch Linux, `/usr` and `lib`):
+
 ```sh
 cmake -S . -B build-obs \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+  -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_PREVIEW=OFF -DBUILD_METADATA_PROVIDER=ON \
   -DBUILD_JSON_CODEC=ON -DBUILD_OBS_PLUGIN=ON \
   -DBUILD_OBS_QT_EDITOR=ON -DOBS_ACCEPT_UNVERIFIED_ENDS=ON
 cmake --build build-obs -j
 ctest --test-dir build-obs --output-on-failure
+# Optional: inspect the package tree without installing anything on the system.
+DESTDIR="$PWD/stage" cmake --install build-obs
 ```
 
-Acceptance mode is recommended for native playback; strict mode remains the default. Set `BUILD_METADATA_PROVIDER=OFF` to omit metadata extraction.
+Close OBS and remove any previous manually installed copy of MPLFlow before
+installing the new module. Do not delete the scene collection or source settings.
+Use `sudo cmake --install build-obs` for the system-wide manual installation,
+or use the Arch package below to let pacman track the installed files. Do not mix
+both methods. Restart OBS and inspect its log for `obs-mplflow.so`.
 
-Close OBS before manually installing on a conventional native Linux OBS installation (remove the old prototype module if upgrading from v30 or earlier):
+The install rules use `GNUInstallDirs`, install only the loadable module, its
+required data directory (with a resource README so packaging tools do not drop
+an empty directory), public documentation and license, and honor
+`DESTDIR` and `cmake --install --prefix`. No test executable, standalone preview,
+private static library, fixture, or user configuration is installed.
+
+| SDK layout (`MPLFLOW_OBS_LAYOUT`) | Module (relative to prefix) | Data directory (relative to prefix) |
+| --- | --- | --- |
+| `legacy` (OBS 32 and earlier) | `lib/obs-plugins/obs-mplflow.so` | `share/obs/obs-plugins/obs-mplflow/` |
+| `modern` (OBS 33 and later) | `lib/obs-modules/plugins/obs-mplflow.so` | `share/obs/obs-modules/plugins/obs-mplflow/` |
+
+`auto` is the default: select the layout from the installed libobs CMake SDK
+version, not an exact dependency pin. If the SDK version is unavailable, fall
+back to legacy with a warning. A distribution's own OBS build may use different
+paths: override the layout or `MPLFLOW_OBS_MODULE_DIR` and `MPLFLOW_OBS_DATA_DIR`
+(relative destinations are recommended). For multiarch installations, set
+`CMAKE_INSTALL_LIBDIR` to match the actual OBS plugin directory. The OBS 33
+[release notes](https://obsproject.com/blog/obs-studio-33-0-release-notes) describe
+the loader transition; the [33.0.3 Flatpak build definition](https://github.com/obsproject/obs-studio/blob/33.0.3/build-aux/com.obsproject.Studio.json)
+also identifies the modern Linux system directories. Legacy loading remains
+supported during the transition; neither layout implies that the plugin ABI has
+been validated against all SDK versions.
+
+### Per-user installation (legacy OBS layout)
+
+For the previously tested native Linux OBS 32 user-plugin layout, configure the
+same plugin build with these additional cache options instead of `/usr`:
 
 ```sh
-plugin="$HOME/.config/obs-studio/plugins/obs-mplflow"
-mkdir -p "$plugin/bin/64bit" "$plugin/data"
-install -m 755 build-obs/obs-mplflow.so "$plugin/bin/64bit/obs-mplflow.so"
+cmake -S . -B build-obs \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.config/obs-studio/plugins/obs-mplflow" \
+  -DMPLFLOW_OBS_MODULE_DIR=bin/64bit -DMPLFLOW_OBS_DATA_DIR=data
+cmake --build build-obs -j
+cmake --install build-obs
 ```
 
-Other installation layouts (including Flatpak) may differ. Back up the scene collection and recreate old prototype sources; there is no source-ID migration. Restart OBS and inspect its log. Standard CMake install and packaging are planned, not implemented yet.
+This configure command assumes the plugin options were enabled already. Use a
+separate build directory when maintaining both installation profiles, or clear
+the two destination overrides before switching back to a system-wide build.
+This layout is also a legacy fallback for OBS 33; for a different host layout,
+use the matching explicit destinations. Flatpak and Windows installation are
+not implemented by these system install rules. A pre-MPLFlow prototype (v30 or
+earlier) has a different source identity: remove the old module and recreate
+its sources in a backed-up scene collection.
+
+### Arch Linux / AUR preparation
+
+The development package recipe is under `packaging/aur/`. The companion v33
+packaging bundle contains the recipe, `.SRCINFO` and checksummed local source
+tarball. Extract it, enter that directory and run `makepkg -si` as your normal
+user. Close OBS before installing/upgrading and remove the old manual module
+first. See `packaging/aur/README.md` in the source tree for dependencies,
+clean-chroot testing, uninstallation and the release/AUR submission checklist.
+The package is not yet published on the AUR. Use the same system libobs, Qt and
+FFmpeg as the installed OBS; rebuild after ABI-changing upgrades.
 
 ## Developer builds
 

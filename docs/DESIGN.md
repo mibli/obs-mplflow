@@ -32,3 +32,7 @@ Typed configuration captures acknowledged state, including identity high-water m
 `SessionCompleted` is an application fact, optionally queued by the runtime. The OBS source publishes it on the video thread; frontend automation consumes a separate mailbox on the GUI thread. The controller knows nothing about scenes. Scene UUID reconciliation and validation occur only in the frontend. No private OBS widgets are modified.
 
 See [contracts](CONTRACTS.md) for behavioral guarantees and corresponding tests. Historical reasoning and version-specific API evidence are retained in [backend history](OBS_BACKEND_HISTORY.md).
+
+## Distribution boundary
+
+Only the loadable OBS module and its data directory/documentation are installed on Linux. Private libraries linked into the module are static archives, not installed SDKs. GNUInstallDirs and SDK-selected OBS layouts keep packaging separate from domain/application code; package staging does not modify user configuration. The standalone preview remains a development tool.

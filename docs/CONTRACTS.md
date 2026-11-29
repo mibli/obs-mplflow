@@ -20,6 +20,9 @@ The named cases and comments in `tests/` are the executable specification. This 
 | Remote media | Exact URL/identity persistence; network-mode decoder at 100%; no seeking or background metadata probe; unknown duration retained; timeout/failure/ambiguous end use existing accounting; old callbacks cannot affect replacements | persistence-tests, discovery-tests, obs-player-contract-tests, obs-source-contract-tests |
 | Notifications | Accepted terminal session fact only; FIFO when opted in; public signal retains provenance and current flag | playback-controller-tests, controller-runtime-tests, obs-source-contract-tests |
 | Scene automation | Disabled by default; UUID rename survives, missing target clears; no origin binding; current active program source and permitted provenance required | obs-source-contract-tests, qt-playlist-model-tests |
+| Installation (Linux) | One loadable module, required data directory and documentation; legacy/modern layouts; explicit overrides, prefix relocation and `DESTDIR` staging; no developer binaries | installation-contract-tests |
 | Presentation | Editor does not own runtime; controls consume snapshots; disabled selector remembers value; URL entry and speed warning do not enforce backend range | qt-playlist-model-tests |
 
 The OBS double exercises production adapter code but is not an ABI or real-decoder test. Host QA remains necessary for GUI, mixer, rendering, timing and scene transitions. Precise ordering at a simultaneous scene change/completion and complete audio-tail delivery are not guaranteed.
+
+The installation test compiles a minimal shared module and runs the same CMake install helper as production. It validates file placement, not OBS ABI compatibility.

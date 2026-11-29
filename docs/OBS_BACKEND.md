@@ -43,3 +43,7 @@ Delivered synchronously on the video thread. Copy borrowed values before returni
 ## Scene automation
 
 Frontend only; destination UUID and separate permission for accepted unverified endings. Disabled by default and on Defaults. Rename retains UUID; missing destination clears the rule via 250 ms reconciliation, suspended during collection loading. No originating scene binding. Dispatch requires current completion, unchanged rule, active source at completion and dispatch, current program scene membership and permitted provenance. Already-current target is a no-op; identical simultaneous actions coalesce and conflicts are suppressed. Pending actions cancel on scene changes, rule edits and collection transitions. No atomic playback/frontend transaction is promised.
+
+## Host verification
+
+The user verified all eleven v32 remote-playback smoke checks on their native OBS host: add/edit and persistence, HTTP/HTTPS, unknown-duration radio, advancement to a local item, pause/resume/stop, failed opening, speed warning, disconnect accounting and removal during remote opening. This is live host evidence, not proof of all network/decoder combinations. v33 changes packaging only.

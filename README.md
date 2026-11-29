@@ -33,18 +33,18 @@ Choose **Add → URL…** and enter a direct `http://` or `https://` media addre
 
 ## Installation
 
-Build and install manually using [BUILDING.md](BUILDING.md). Linux is the tested host platform; packaged releases and Windows validation are planned. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
+Build and install with CMake or the local Arch Linux package recipe using [BUILDING.md](BUILDING.md). Linux is the tested host platform; the AUR package is prepared for local testing, not published yet. Windows validation is planned. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
 
 ## Known limitations
 
 - Native OBS Media Source cannot reliably distinguish EOF from some decoding failures. Acceptance mode permits ambiguous endings after observed playback; automation requires separate opt-in. Some MP3 seeks may prematurely end playback.
 - Playback speed supported by the native backend is 1–200% for local files and 100% for URLs. Unsupported values are highlighted but remain editable.
 - Remaining time is approximate; gapless playback and frame-accurate scene transitions are not guaranteed.
-- Remote playback does not support seeking or background metadata probes. A disconnect after decoded output is an unverified end and may advance the playlist in acceptance mode. Automatic network reconnection is not a playlist feature. Ordinary website URLs (e.g. YouTube pages) are not supported. Remote playback still requires live OBS verification.
+- Remote playback does not support seeking or background metadata probes. A disconnect after decoded output is an unverified end and may advance the playlist in acceptance mode. Automatic network reconnection is not a playlist feature. Ordinary website URLs (e.g. YouTube pages) are not supported.
 
 ## Roadmap
 
-- CMake installation targets and AUR packaging.
+- Validate the Arch package on a live host and publish the first release/AUR package.
 - Lua-compatible playback, metadata and timing notifications and procedures.
 - Optional localization and Windows verification.
 
