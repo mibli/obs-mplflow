@@ -22,8 +22,9 @@ struct Configuration {
 [[nodiscard]] Configuration capture(const playback::ControllerSnapshot& state);
 // Throws invalid_argument for invalid configuration; never performs filesystem I/O.
 void validate(const Configuration& configuration);
-[[nodiscard]] std::unique_ptr<playback::PlaybackController>
-restore(const Configuration& configuration, std::unique_ptr<playback::Player> player,
-        std::unique_ptr<discovery::Discovery> discovery = {});
+[[nodiscard]] std::unique_ptr<playback::PlaybackController> restore(
+    const Configuration& configuration, std::unique_ptr<playback::Player> player,
+    std::unique_ptr<discovery::Discovery> discovery = {},
+    playback::UnverifiedEndPolicy unverified_end_policy = playback::UnverifiedEndPolicy::reject);
 
 } // namespace playlist::persistence

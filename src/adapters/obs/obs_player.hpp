@@ -6,6 +6,8 @@
 
 namespace playlist::obs {
 
+class ObsOutput;
+
 // Experimental OBS 32.2.2 Media Source adapter. See OBS_BACKEND.md for the
 // supported subset. Media Source can report unverified ends, not authoritative EOF.
 // Construct with an initialized OBS audio/video context; destroy before OBS
@@ -18,7 +20,7 @@ class ObsPlayer final : public playback::Player {
     using Now = std::function<Clock::time_point()>;
 
     explicit ObsPlayer(playback::Milliseconds opening_timeout = std::chrono::seconds{10},
-                       Now now = Clock::now);
+                       Now now = Clock::now, std::shared_ptr<ObsOutput> output = {});
     ~ObsPlayer() override;
 
     void set_event_sink(playback::EventSink sink) override;

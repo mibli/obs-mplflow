@@ -1,13 +1,21 @@
 #include "fake_obs.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <utility>
 
 struct obs_data {
     fake_obs::Settings values;
+    std::vector<std::string> files;
 };
+struct obs_data_array {
+    std::vector<std::string> files;
+};
+struct obs_properties {};
 struct signal_handler {
     signal_callback_t callback = nullptr;
     void* data = nullptr;
@@ -31,7 +39,10 @@ bool available = true;
 bool invalid_creation = false;
 bool initialized = true;
 int settings_count = 0;
-int errors = 0;
+std::atomic<int> errors = 0;
+std::mutex output_mutex;
+std::condition_variable output_ready;
+obs_source_info registered{};
 std::function<void()> duration_hook;
 std::function<void()> release_hook;
 audio_output audio_context;
@@ -39,6 +50,17 @@ video_output video_context;
 } // namespace
 
 namespace fake_obs {
+void set_files(obs_data_t* data, std::vector<std::string> files) {
+    data->files = std::move(files);
+}
+const obs_source_info& registered_source() {
+    return registered;
+}
+bool wait_for_audio(size_t index, size_t count) {
+    std::unique_lock lock(output_mutex);
+    return output_ready.wait_for(lock, std::chrono::seconds(2),
+                                 [&] { return source(index).output_audio.size() >= count; });
+}
 void reset() {
     ticks.clear();
     sources.clear();
@@ -55,11 +77,19 @@ void tick() {
     for (const auto& [callback, data] : ticks)
         callback(data, 0.016f);
 }
-void audio(std::size_t index, uint32_t frames) {
+void audio(std::size_t index, uint32_t frames, bool muted, uint64_t timestamp) {
     auto& source = *sources.at(index);
-    const audio_data data{frames};
+    std::vector<float> samples(frames, 0.25f);
+    audio_data data{};
+    data.data[0] = reinterpret_cast<uint8_t*>(samples.data());
+    data.data[1] = data.data[0];
+    data.frames = frames;
+    data.timestamp = timestamp;
     if (source.audio)
-        source.audio(source.audio_data, &source, &data, false);
+        source.audio(source.audio_data, &source, &data, muted);
+}
+obs_source_t* handle(std::size_t index) {
+    return sources.at(index).get();
 }
 void ended(std::size_t index) {
     const auto& signals = sources.at(index)->signals;
@@ -217,4 +247,96 @@ void obs_source_media_set_time(obs_source_t* source, int64_t position) {
 }
 void blog(int, const char*, ...) {
     ++errors;
+}
+
+bool obs_get_audio_info(obs_audio_info* info) {
+    *info = {48000, SPEAKERS_STEREO};
+    return initialized;
+}
+void obs_source_set_audio_mixers(obs_source_t* source, uint32_t mixers) {
+    source->view.mixers = mixers;
+}
+void obs_source_inc_active(obs_source_t* source) {
+    ++source->view.active_refs;
+}
+void obs_source_dec_active(obs_source_t* source) {
+    --source->view.active_refs;
+}
+uint32_t obs_source_get_height(obs_source_t* source) {
+    return source->view.height;
+}
+void obs_source_video_render(obs_source_t* source) {
+    ++source->view.renders;
+}
+gs_color_space obs_source_get_color_space(obs_source_t* source, size_t, const gs_color_space*) {
+    return source->view.color_space;
+}
+void obs_source_output_audio(obs_source_t* source, const obs_source_audio* audio) {
+    std::lock_guard lock(output_mutex);
+    source->view.output_audio.push_back(*audio);
+    source->view.first_samples.push_back(*reinterpret_cast<const float*>(audio->data[0]));
+    // Capture planes are borrowed: do not retain them beyond this call.
+    for (auto& plane : source->view.output_audio.back().data)
+        plane = nullptr;
+    output_ready.notify_all();
+}
+
+obs_data_array_t* obs_data_get_array(obs_data_t* data, const char*) {
+    return new obs_data_array{data->files};
+}
+void obs_data_array_release(obs_data_array_t* array) {
+    delete array;
+}
+size_t obs_data_array_count(obs_data_array_t* array) {
+    return array->files.size();
+}
+obs_data_t* obs_data_array_item(obs_data_array_t* array, size_t i) {
+    auto* data = obs_data_create();
+    obs_data_set_string(data, "value", array->files.at(i).c_str());
+    return data;
+}
+const char* obs_data_get_string(obs_data_t* data, const char* key) {
+    const auto it = data->values.find(key);
+    if (it != data->values.end())
+        if (const auto* value = std::get_if<std::string>(&it->second))
+            return value->c_str();
+    return "";
+}
+long long obs_data_get_int(obs_data_t* data, const char* key) {
+    const auto it = data->values.find(key);
+    if (it != data->values.end())
+        if (const auto* value = std::get_if<long long>(&it->second))
+            return *value;
+    return 0;
+}
+bool obs_data_get_bool(obs_data_t* data, const char* key) {
+    const auto it = data->values.find(key);
+    if (it != data->values.end())
+        if (const auto* value = std::get_if<bool>(&it->second))
+            return *value;
+    return false;
+}
+void obs_data_set_default_bool(obs_data_t* data, const char* key, bool value) {
+    data->values.try_emplace(key, value);
+}
+void obs_data_set_default_int(obs_data_t* data, const char* key, long long value) {
+    data->values.try_emplace(key, value);
+}
+obs_properties_t* obs_properties_create() {
+    return new obs_properties;
+}
+void obs_properties_destroy(obs_properties_t* props) {
+    delete props;
+}
+void obs_properties_set_flags(obs_properties_t*, uint32_t) {
+}
+void obs_properties_add_editable_list(obs_properties_t*, const char*, const char*, int, const char*,
+                                      const char*) {
+}
+void obs_properties_add_bool(obs_properties_t*, const char*, const char*) {
+}
+void obs_properties_add_int(obs_properties_t*, const char*, const char*, int, int, int) {
+}
+void obs_register_source(const obs_source_info* info) {
+    registered = *info;
 }

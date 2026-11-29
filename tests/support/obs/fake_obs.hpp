@@ -22,6 +22,13 @@ struct Source {
     int64_t position = 0;
     int64_t duration = 0;
     uint32_t width = 0;
+    uint32_t height = 0;
+    gs_color_space color_space = GS_CS_SRGB;
+    uint32_t mixers = 0xff;
+    int active_refs = 0;
+    int renders = 0;
+    std::vector<obs_source_audio> output_audio;
+    std::vector<float> first_samples;
     std::vector<bool> pause_requests;
     std::vector<int64_t> seeks;
     int stop_requests = 0;
@@ -31,8 +38,12 @@ struct Source {
 };
 
 void reset();
+void set_files(obs_data_t*, std::vector<std::string>);
+const obs_source_info& registered_source();
+bool wait_for_audio(size_t index, size_t count);
 void tick();
-void audio(std::size_t source, uint32_t frames = 100);
+void audio(std::size_t source, uint32_t frames = 100, bool muted = false, uint64_t timestamp = 42);
+obs_source_t* handle(std::size_t source);
 void ended(std::size_t source);
 Source& source(std::size_t index);
 std::size_t source_count();

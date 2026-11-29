@@ -1,6 +1,54 @@
-# Playlist preview — v21 controller-backed Qt preview
+# Playlist source — v24 experimental OBS host
 
-A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin implementation code is copied into this tree. The preview uses a silent simulated player; an experimental optional OBS Media Source adapter exists since v22, without parent source routing or plugin registration. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
+A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin implementation code is copied into this tree. The preview uses a silent simulated player; an experimental optional OBS Media Source adapter exists since v22, and v24 adds a loadable source target with native controls and parent output routing. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
+
+## v24 — first real OBS smoke-test build
+
+**Experimental, not yet validated in real OBS.** Use a disposable scene collection,
+not a live stream. Install the matching OBS 32.2.2 development SDK and Boost headers.
+The standalone preview is unchanged. For a minimal OBS-only build:
+
+```sh
+cmake -S . -B build-obs \
+  -DBUILD_PREVIEW=OFF -DBUILD_METADATA_PROVIDER=OFF \
+  -DBUILD_JSON_CODEC=ON -DBUILD_OBS_PLUGIN=ON \
+  -DOBS_ACCEPT_UNVERIFIED_ENDS=ON
+cmake --build build-obs -j
+ctest --test-dir build-obs --output-on-failure
+```
+
+The last option is an **explicit smoke-test recommendation**, not the default.
+The controller and CMake default remain strict (`OFF`). With acceptance enabled,
+ends after output evidence count toward the completion limit, while explicit
+errors and ends before evidence remain failures. No duration threshold is used.
+With strict mode, OBS's ambiguous ends go through failure recovery instead.
+No libmpv or Qt dependency is introduced into the host module.
+
+For a conventional native Linux OBS installation (not Flatpak), quit OBS and
+install the module into your user plugin directory:
+
+```sh
+plugin="$HOME/.config/obs-studio/plugins/playlist-obs"
+mkdir -p "$plugin/bin/64bit" "$plugin/data"
+install -m 755 build-obs/playlist-obs.so "$plugin/bin/64bit/playlist-obs.so"
+```
+
+This layout is a manual smoke-test procedure, not a packaged installer. If OBS
+uses a different plugin search path, use that installation's configured path.
+Start OBS and check its log for module loading; add **Playlist Source (experimental)**.
+Add absolute local file paths using the editable file list. Apply properties, then
+use the native media controls to play. Shuffle, loop and completion limit are wired
+to the controller. A completion limit of zero means unlimited. Use two short local
+files first, then an MP3 and a video. Source settings persist in the scene collection;
+identities of surviving paths are retained by occurrence order. The full Qt editor,
+directory/URL management, streaming gate, and automation notifications are deferred.
+
+Test parent mixer mute/volume, audio filters, absence of duplicate sound, video
+rendering/size, A/V sync, seek/pause/resume, next/previous, stop/restart, switching
+scenes, shared references versus separate source instances, save/reopen, deletion
+and clean OBS shutdown. Check very short files, invalid input, VBR MP3 and whether
+the final audio/video tail is truncated. See OBS_BACKEND.md for known limitations.
+To uninstall, quit OBS and remove the user plugin directory above.
 
 ## Build on Manjaro / Arch
 

@@ -3,6 +3,7 @@
 // Deliberately small test double of the public OBS 32.2.2 declarations used by
 // obs_player.cpp. Never on the production target's include path. Not an ABI
 // replacement or proof that the real libobs target compiles or works.
+#include <cstddef>
 #include <cstdint>
 
 struct obs_source;
@@ -17,8 +18,26 @@ struct audio_output;
 using audio_t = audio_output;
 struct video_output;
 using video_t = video_output;
+constexpr size_t MAX_AV_PLANES = 8;
+enum speaker_layout { SPEAKERS_UNKNOWN, SPEAKERS_MONO, SPEAKERS_STEREO };
+enum audio_format { AUDIO_FORMAT_UNKNOWN, AUDIO_FORMAT_FLOAT_PLANAR };
+enum gs_color_space { GS_CS_SRGB, GS_CS_709_EXTENDED };
+struct obs_audio_info {
+    uint32_t samples_per_sec;
+    speaker_layout speakers;
+};
 struct audio_data {
+    uint8_t* data[MAX_AV_PLANES];
     uint32_t frames;
+    uint64_t timestamp;
+};
+struct obs_source_audio {
+    const uint8_t* data[MAX_AV_PLANES];
+    uint32_t frames;
+    speaker_layout speakers;
+    audio_format format;
+    uint32_t samples_per_sec;
+    uint64_t timestamp;
 };
 
 using signal_callback_t = void (*)(void*, calldata_t*);
@@ -69,3 +88,73 @@ void obs_source_media_play_pause(obs_source_t* source, bool pause);
 void obs_source_media_stop(obs_source_t* source);
 void obs_source_media_set_time(obs_source_t* source, int64_t position);
 void blog(int level, const char* format, ...);
+
+bool obs_get_audio_info(obs_audio_info* info);
+inline size_t get_audio_channels(speaker_layout layout) {
+    return static_cast<size_t>(layout);
+}
+void obs_source_set_audio_mixers(obs_source_t* source, uint32_t mixers);
+void obs_source_inc_active(obs_source_t* source);
+void obs_source_dec_active(obs_source_t* source);
+uint32_t obs_source_get_height(obs_source_t* source);
+void obs_source_video_render(obs_source_t* source);
+gs_color_space obs_source_get_color_space(obs_source_t* source, size_t count,
+                                          const gs_color_space* preferred);
+void obs_source_output_audio(obs_source_t* source, const obs_source_audio* audio);
+
+struct obs_data_array;
+using obs_data_array_t = obs_data_array;
+struct obs_properties;
+using obs_properties_t = obs_properties;
+struct gs_effect;
+using gs_effect_t = gs_effect;
+obs_data_array_t* obs_data_get_array(obs_data_t*, const char*);
+void obs_data_array_release(obs_data_array_t*);
+size_t obs_data_array_count(obs_data_array_t*);
+obs_data_t* obs_data_array_item(obs_data_array_t*, size_t);
+const char* obs_data_get_string(obs_data_t*, const char*);
+long long obs_data_get_int(obs_data_t*, const char*);
+bool obs_data_get_bool(obs_data_t*, const char*);
+void obs_data_set_default_bool(obs_data_t*, const char*, bool);
+void obs_data_set_default_int(obs_data_t*, const char*, long long);
+constexpr uint32_t OBS_SOURCE_VIDEO = 1, OBS_SOURCE_AUDIO = 2, OBS_SOURCE_CUSTOM_DRAW = 8;
+constexpr int OBS_SOURCE_TYPE_INPUT = 0, OBS_ICON_TYPE_MEDIA = 1;
+constexpr uint32_t OBS_PROPERTIES_DEFER_UPDATE = 1;
+constexpr int OBS_EDITABLE_LIST_TYPE_FILES = 1;
+obs_properties_t* obs_properties_create();
+void obs_properties_destroy(obs_properties_t*);
+void obs_properties_set_flags(obs_properties_t*, uint32_t);
+void obs_properties_add_editable_list(obs_properties_t*, const char*, const char*, int, const char*,
+                                      const char*);
+void obs_properties_add_bool(obs_properties_t*, const char*, const char*);
+void obs_properties_add_int(obs_properties_t*, const char*, const char*, int, int, int);
+struct obs_source_info {
+    const char* id;
+    int type;
+    uint32_t output_flags;
+    const char* (*get_name)(void*);
+    void* (*create)(obs_data_t*, obs_source_t*);
+    void (*destroy)(void*);
+    void (*update)(void*, obs_data_t*);
+    void (*save)(void*, obs_data_t*);
+    void (*activate)(void*);
+    void (*deactivate)(void*);
+    void (*video_tick)(void*, float);
+    void (*video_render)(void*, gs_effect_t*);
+    uint32_t (*get_width)(void*);
+    uint32_t (*get_height)(void*);
+    gs_color_space (*video_get_color_space)(void*, size_t, const gs_color_space*);
+    void (*media_play_pause)(void*, bool);
+    void (*media_restart)(void*);
+    void (*media_stop)(void*);
+    void (*media_next)(void*);
+    void (*media_previous)(void*);
+    int64_t (*media_get_duration)(void*);
+    int64_t (*media_get_time)(void*);
+    void (*media_set_time)(void*, int64_t);
+    obs_media_state (*media_get_state)(void*);
+    void (*get_defaults)(obs_data_t*);
+    obs_properties_t* (*get_properties)(void*);
+    int icon_type;
+};
+void obs_register_source(const obs_source_info*);

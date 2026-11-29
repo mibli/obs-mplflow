@@ -94,12 +94,14 @@ Configuration capture(const playback::ControllerSnapshot& state) {
 
 std::unique_ptr<playback::PlaybackController>
 restore(const Configuration& configuration, std::unique_ptr<playback::Player> player,
-        std::unique_ptr<discovery::Discovery> discovery) {
+        std::unique_ptr<discovery::Discovery> discovery,
+        playback::UnverifiedEndPolicy unverified_end_policy) {
     validate(configuration);
     // Even callers constructing a Configuration directly cannot restore metadata.
     return std::make_unique<playback::PlaybackController>(
         without_metadata(*configuration.playlist), std::move(player), configuration.player,
         configuration.identity_high_water_mark, configuration.playback, configuration.lifecycle,
-        std::move(discovery), configuration.refresh, configuration.last_item);
+        std::move(discovery), configuration.refresh, configuration.last_item,
+        unverified_end_policy);
 }
 } // namespace playlist::persistence

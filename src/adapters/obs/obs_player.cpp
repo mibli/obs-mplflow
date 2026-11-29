@@ -1,4 +1,5 @@
 #include "adapters/obs/obs_player.hpp"
+#include "adapters/obs/obs_output.hpp"
 
 #include <obs.h>
 
@@ -14,29 +15,40 @@ using namespace std::chrono_literals;
 
 namespace {
 using DataRef = std::unique_ptr<obs_data_t, decltype(&obs_data_release)>;
-using SourceRef = std::unique_ptr<obs_source_t, decltype(&obs_source_release)>;
+using SourceRef = std::shared_ptr<obs_source_t>;
 
 bool same_status(const PlayerStatus& a, const PlayerStatus& b) {
     return a.state == b.state && a.position == b.position && a.duration == b.duration &&
            a.seekable == b.seekable;
 }
 
-// One private source and one callback context per attempt. Neither decoder
-// callback acquires the player mutex, calls libobs or invokes the event sink.
+// One private source and one callback context per attempt. Decoder callbacks
+// never acquire the player mutex or invoke the event sink. Audio may be copied into
+// the independent parent-output worker queue via ObsOutput.
 struct Attempt {
-    Attempt(PlaybackToken token, SourceRef source, ObsPlayer::Clock::time_point opened)
-        : token(token), source(std::move(source)), opened(opened),
+    Attempt(PlaybackToken token, SourceRef source, ObsPlayer::Clock::time_point opened,
+            std::shared_ptr<ObsOutput> output)
+        : token(token), source(std::move(source)), opened(opened), output(std::move(output)),
           signals(obs_source_get_signal_handler(this->source.get())) {
         signal_handler_connect(signals, "media_ended", on_ended, this);
         obs_source_add_audio_capture_callback(this->source.get(), on_audio, this);
+        // Own one active/showing lease per attempt; parent lifecycle is controlled
+        // by the application, not by implicit child restart/stop behavior.
+        obs_source_set_audio_mixers(this->source.get(), 0);
+        obs_source_inc_active(this->source.get());
+        if (this->output)
+            this->output->publish(this->source);
     }
 
     ~Attempt() {
         // OBS 32.2.2 synchronizes both removals with callback dispatch. Keep
         // the source reference and this context alive until both have returned.
+        if (output)
+            output->publish({});
         signal_handler_disconnect(signals, "media_ended", on_ended, this);
         obs_source_remove_audio_capture_callback(source.get(), on_audio, this);
         obs_source_media_stop(source.get());
+        obs_source_dec_active(source.get());
         // Source destruction may be deferred by libobs; never wait for the
         // destroy queue here (the parent could itself be destroyed on it).
     }
@@ -48,14 +60,19 @@ struct Attempt {
         static_cast<Attempt*>(data)->ended.store(true, std::memory_order_release);
     }
 
-    static void on_audio(void* data, obs_source_t*, const audio_data* audio, bool) noexcept {
+    static void on_audio(void* data, obs_source_t* source, const audio_data* audio,
+                         bool muted) noexcept {
+        auto& attempt = *static_cast<Attempt*>(data);
         if (audio && audio->frames)
-            static_cast<Attempt*>(data)->audio_seen.store(true, std::memory_order_release);
+            attempt.audio_seen.store(true, std::memory_order_release);
+        if (attempt.output)
+            attempt.output->forward_audio(source, audio, muted);
     }
 
     const PlaybackToken token;
     const SourceRef source;
     const ObsPlayer::Clock::time_point opened;
+    const std::shared_ptr<ObsOutput> output;
     signal_handler_t* const signals;
     std::atomic<bool> ended{false};
     std::atomic<bool> audio_seen{false};
@@ -71,8 +88,8 @@ struct Pending {
 } // namespace
 
 struct ObsPlayer::Impl {
-    explicit Impl(Milliseconds opening_timeout, Now now)
-        : opening_timeout_(opening_timeout), now_(std::move(now)) {
+    explicit Impl(Milliseconds opening_timeout, Now now, std::shared_ptr<ObsOutput> output)
+        : opening_timeout_(opening_timeout), now_(std::move(now)), output_(std::move(output)) {
         if (opening_timeout_ <= 0ms || !now_)
             throw std::invalid_argument("OBS player requires a positive timeout and a clock");
         if (!obs_initialized() || !obs_get_video() || !obs_get_audio())
@@ -228,15 +245,16 @@ struct ObsPlayer::Impl {
                           request.options.close_when_inactive);
         obs_data_set_int(settings.get(), "speed_percent", request.options.speed_percent);
 
-        SourceRef source{
-            obs_source_create_private("ffmpeg_source", "Playlist decoder", settings.get()),
-            obs_source_release};
+        auto* raw = obs_source_create_private("ffmpeg_source", "Playlist decoder", settings.get());
+        if (!raw)
+            return "Cannot create private OBS media source";
+        SourceRef source{raw, obs_source_release};
         if (!source || obs_obj_invalid(source.get()))
             return "Cannot create private OBS media source";
         if (!obs_source_get_signal_handler(source.get()))
             return "OBS media source has no signal handler";
 
-        attempt_ = std::make_unique<Attempt>(request.token, std::move(source), now_());
+        attempt_ = std::make_unique<Attempt>(request.token, std::move(source), now_(), output_);
         // A separate data object avoids mutating the settings retained by OBS
         // before obs_source_update has applied them.
         DataRef input{obs_data_create(), obs_data_release};
@@ -352,6 +370,7 @@ struct ObsPlayer::Impl {
 
     const Milliseconds opening_timeout_;
     const Now now_;
+    const std::shared_ptr<ObsOutput> output_;
     // All fields below except attempt_ are accessed under mutex_. The tick
     // is quiesced before destructor access to attempt_.
     mutable std::mutex mutex_;
@@ -362,8 +381,8 @@ struct ObsPlayer::Impl {
     std::unique_ptr<Attempt> attempt_;
 };
 
-ObsPlayer::ObsPlayer(Milliseconds opening_timeout, Now now)
-    : impl_(std::make_unique<Impl>(opening_timeout, std::move(now))) {
+ObsPlayer::ObsPlayer(Milliseconds opening_timeout, Now now, std::shared_ptr<ObsOutput> output)
+    : impl_(std::make_unique<Impl>(opening_timeout, std::move(now), std::move(output))) {
     impl_->start();
 }
 
