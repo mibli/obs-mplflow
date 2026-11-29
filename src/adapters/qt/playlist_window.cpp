@@ -89,8 +89,7 @@ class PlaylistWindow final : public QWidget {
         connect(menu->addAction("Files…"), &QAction::triggered, this, [this] { add_files(); });
         connect(menu->addAction("Directory…"), &QAction::triggered, this,
                 [this] { add_directory(); });
-        if (options_.allow_remote)
-            connect(menu->addAction("URL…"), &QAction::triggered, this, [this] { add_url(); });
+        connect(menu->addAction("URL…"), &QAction::triggered, this, [this] { add_url(); });
         add->setMenu(menu);
         buttons->addWidget(add);
         remove_ = icon_action(buttons, "Remove", "list-remove", QStyle::SP_TrashIcon,
@@ -457,14 +456,17 @@ class PlaylistWindow final : public QWidget {
         const auto speed = text.toUInt(&ok);
         const bool positive = ok && speed != 0 && !text.startsWith('-');
         // Presentation-only advice for OBS Media Source, not a Player-port limit.
-        const bool supported = positive && speed <= 200;
+        // URL entries are top-level media; directory children are local files.
+        const bool supported = positive && speed <= 200 && (!has_remote_ || speed == 100);
         const auto style = supported ? QString{} : QStringLiteral("QLineEdit { color: #e53935; }");
         if (speed_->styleSheet() != style)
             speed_->setStyleSheet(style);
-        speed_->setToolTip(!positive   ? "Invalid playback speed; enter a positive percentage"
-                           : supported ? "Applies to the next load (OBS range: 1–200%)"
-                                       : "OBS supports 1–200%. This value is saved but OBS "
-                                         "playback may fail on the next load.");
+        speed_->setToolTip(!positive ? "Invalid playback speed; enter a positive percentage"
+                           : supported
+                               ? "Applies to the next load (OBS local files: 1–200%; "
+                                 "URLs: 100%)"
+                               : "OBS supports 1–200% for local files and 100% for URLs. "
+                                 "This value is saved but playback may fail on the next load.");
     }
     void player_settings() {
         update_speed_warning();
@@ -503,9 +505,7 @@ class PlaylistWindow final : public QWidget {
         const bool top = top_selected();
         const int row = selection().row();
         remove_->setEnabled(top);
-        const auto* media = top ? std::get_if<MediaItem>(&snapshot_->entries()[row]) : nullptr;
-        configure_->setEnabled(top && (options_.allow_remote || !media ||
-                                       !std::holds_alternative<RemoteMedia>(media->location)));
+        configure_->setEnabled(top);
         up_->setEnabled(top && row > 0);
         down_->setEnabled(top && row + 1 < model_->rowCount());
         refresh_->setEnabled(top &&
@@ -545,6 +545,13 @@ class PlaylistWindow final : public QWidget {
         publishing_ = true;
         state_ = std::move(next);
         snapshot_ = state_->state.playlist;
+        if (reset) {
+            has_remote_ = std::ranges::any_of(snapshot_->entries(), [](const Entry& entry) {
+                const auto* media = std::get_if<MediaItem>(&entry);
+                return media && std::holds_alternative<RemoteMedia>(media->location);
+            });
+            update_speed_warning();
+        }
         const bool model_reset = model_->setState(state_->state);
         if (!settings_fence_ || state_->state.completed_fence >= *settings_fence_) {
             settings_fence_.reset();
@@ -621,7 +628,8 @@ class PlaylistWindow final : public QWidget {
         ModalScope modal(*this);
         bool ok = false;
         const auto url =
-            QInputDialog::getText(this, "Add URL", "Media URL", QLineEdit::Normal, {}, &ok)
+            QInputDialog::getText(this, "Add URL", "Direct media URL (HTTP or HTTPS for OBS)",
+                                  QLineEdit::Normal, {}, &ok)
                 .trimmed();
         if (ok && !url.isEmpty() && !url.contains(QChar(u'\0')))
             post(EditCommand{InsertMedia{std::nullopt, RemoteMedia{url.toUtf8().toStdString()}}});
@@ -663,11 +671,12 @@ class PlaylistWindow final : public QWidget {
                     QFileDialog::getOpenFileName(this, "Change media file", path_text(local->path));
                 if (!path.isEmpty() && local_path(path).is_absolute())
                     post(EditCommand{ConfigureMedia{media.id, LocalFile{local_path(path)}}});
-            } else if (options_.allow_remote) {
+            } else {
                 bool ok = false;
                 const auto url =
                     QInputDialog::getText(
-                        this, "Change URL", "Media URL", QLineEdit::Normal,
+                        this, "Change URL", "Direct media URL (HTTP or HTTPS for OBS)",
+                        QLineEdit::Normal,
                         QString::fromStdString(std::get<RemoteMedia>(media.location).url), &ok)
                         .trimmed();
                 if (ok && !url.isEmpty() && !url.contains(QChar(u'\0')))
@@ -744,6 +753,7 @@ class PlaylistWindow final : public QWidget {
     QLineEdit* speed_ = nullptr;
     Snapshot snapshot_ = std::make_shared<const Playlist>();
     bool publishing_ = false;
+    bool has_remote_ = false;
     QTreeView* tree_ = nullptr;
     qt::PlaylistModel* model_ = nullptr;
     QLabel* status_ = nullptr;

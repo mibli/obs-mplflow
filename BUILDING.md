@@ -16,7 +16,7 @@ ctest --test-dir build-obs --output-on-failure
 
 Acceptance mode is recommended for native playback; strict mode remains the default. Set `BUILD_METADATA_PROVIDER=OFF` to omit metadata extraction.
 
-Close OBS and remove the previous prototype module before manually installing on a conventional native Linux OBS installation:
+Close OBS before manually installing on a conventional native Linux OBS installation (remove the old prototype module if upgrading from v30 or earlier):
 
 ```sh
 plugin="$HOME/.config/obs-studio/plugins/obs-mplflow"
@@ -37,3 +37,13 @@ ctest --test-dir build-core --output-on-failure
 ```
 
 Enable `BUILD_JSON_CODEC` for persistence and source integration tests. Test both values of `OBS_ACCEPT_UNVERIFIED_ENDS`. The isolated `BUILD_OBS_PLAYER` target needs libobs; the loadable module also needs JSON. With `BUILD_OBS_QT_EDITOR=OFF` the module has no manager or frontend scene automation. The fake OBS API is test-only and cannot establish actual SDK compatibility.
+
+## Remote playback smoke test
+
+Use a disposable source at 100% speed with completion switching disabled initially. To test a finite HTTP resource without depending on external stream availability, run from the project root:
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/fixtures
+```
+
+Keep the server running during the test and add `http://127.0.0.1:8765/tagged.flac` as a URL. The short synthetic fixture should finish under acceptance mode; follow it with a local track. For pause/stop, use a longer trusted media file served from a test-only directory, or a known direct radio stream. Check an unreachable URL (e.g. a nonexistent path on the test server), seek rejection, manual stop/skip, source removal while opening/playing, and restoration across OBS restart. For a live stream, also test network interruption and confirm that ambiguous endings follow the configured policy. Use trusted HTTPS media separately to exercise TLS support. No network services are required for CTest; this is an optional live-host check.

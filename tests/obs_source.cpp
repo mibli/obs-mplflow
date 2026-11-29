@@ -254,6 +254,80 @@ void scene_action_contract() {
           "Restarted source rejects stale event");
 }
 
+// Contract: remote items use the same persistent source configuration and
+// native transport as local media. The saved URL is reopened on a fresh source;
+// a finite reported duration must not grant remote seek or count manual stop.
+void remote_source_contract() {
+    fake_obs::reset();
+    check(obs_module_load(), "Module loads for URL source test");
+    const auto& info = fake_obs::registered_source();
+    using DataRef = std::unique_ptr<obs_data_t, decltype(&obs_data_release)>;
+    using ParentRef = std::unique_ptr<obs_source_t, decltype(&obs_source_release)>;
+    using SourceRef = std::unique_ptr<void, decltype(info.destroy)>;
+    const DataRef settings{obs_data_create(), obs_data_release};
+    const ParentRef parent{obs_source_create_private("parent", "parent", settings.get()),
+                           obs_source_release};
+    SourceRef source{info.create(settings.get(), parent.get()), info.destroy};
+    check(bool(source), "Empty source creates");
+    const auto registry = *static_cast<std::shared_ptr<obs::EditorRegistry>*>(info.type_data);
+    const auto access = registry->find(parent.get());
+
+    // Edit off-scene and save the exact locator and newly allocated identity.
+    const std::string url = "https://example.invalid/audio?channel=one&quality=high";
+    check(access->post(EditCommand{InsertMedia{std::nullopt, RemoteMedia{url}}}),
+          "Editor adds URL through the existing command port");
+    pump(info, source.get(), [&] { return access->snapshot()->state.playlist->size() == 1; });
+    const auto id = access->snapshot()->state.playlist->at(0)->id;
+    info.save(source.get(), settings.get());
+    source.reset();
+    check(!access->connected() && fake_obs::source_count() == 1,
+          "Off-scene URL edits perform no decoder open and detach on destruction");
+
+    // Restore the same configuration, then start with native controls.
+    source.reset(info.create(settings.get(), parent.get()));
+    check(bool(source), "URL source restores");
+    const auto restored = registry->find(parent.get());
+    const auto restored_state = restored->snapshot();
+    const auto* media = restored_state->state.playlist->at(0);
+    check(media && media->id == id && std::get<RemoteMedia>(media->location).url == url,
+          "OBS settings preserve URL identity and full query");
+    info.media_restart(source.get());
+    pump(info, source.get(), [&] { return fake_obs::source_count() == 2; });
+    auto& decoder = fake_obs::source(1);
+    check(std::get<std::string>(decoder.settings.at("input")) == url &&
+              !std::get<bool>(decoder.settings.at("is_local_file")),
+          "Restored URL reaches private network decoder");
+    decoder.state = OBS_MEDIA_STATE_PLAYING;
+    decoder.duration = 30000;
+    decoder.position = 1000;
+    fake_obs::audio(1);
+    pump(info, source.get(),
+         [&] { return restored->snapshot()->state.player.state == PlayerState::playing; });
+    check(info.media_get_duration(source.get()) == 30000 &&
+              !restored->snapshot()->state.player.seekable,
+          "Observed finite URL duration does not grant seeking");
+    check(fake_obs::wait_for_audio(0, 1), "Remote decoder forwards parent audio");
+    info.media_set_time(source.get(), 15000);
+    const auto fence = restored->post_fence();
+    check(fence.has_value(), "Native seek fence accepted");
+    pump(info, source.get(), [&] { return restored->snapshot()->state.completed_fence >= *fence; });
+    fake_obs::tick();
+    check(decoder.seeks.empty(), "Remote seek remains ignored while the decoder is live");
+    info.media_stop(source.get());
+    pump(info, source.get(), [&] {
+        return restored->snapshot()->state.session == SessionState::stopped &&
+               decoder.releases == 1;
+    });
+    fake_obs::ended(1);
+    info.video_tick(source.get(), 0.016f);
+    check(decoder.seeks.empty() && restored->snapshot()->state.completed_items == 0 &&
+              fake_obs::source(0).media_ended_signals == 0,
+          "Native seek is ignored and explicit stop does not complete the session");
+    source.reset();
+    check(!restored->connected() && fake_obs::callback_count() == 0,
+          "Remote source teardown detaches editor and removes tick");
+}
+
 // Contract: production source callbacks compose one live runtime, decoder and
 // output bridge per source. A source may be edited off-scene and persisted via
 // its JSON string; editor access must neither own the source nor outlive its
@@ -560,9 +634,11 @@ int main() {
               "All test settings and parent reference retired");
         completion_signal_contract();
         scene_action_contract();
+        remote_source_contract();
         fake_obs::reset();
         std::cout << "PASS: registration, live editor access, native toolbar, transport, "
-                     "routing, JSON persistence, completion events and scene rule contracts\n";
+                     "routing, JSON persistence, remote media, completion events and scene rule "
+                     "contracts\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

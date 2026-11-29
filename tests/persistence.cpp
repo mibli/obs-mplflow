@@ -231,6 +231,10 @@ void roundtrip() {
     check(std::get<LocalFile>(loaded.playlist->at(0)->location).path == absolute(u8"music/Żar.mp3"),
           "Unicode path survives");
     check(loaded.playlist->at(0)->metadata.title.empty(), "Metadata excluded from JSON");
+    check(std::get<RemoteMedia>(loaded.playlist->at(3)->location).url ==
+                  "https://example.invalid/a?x=1&y=2" &&
+              loaded.playlist->at(3)->id == 5,
+          "URL query and occurrence identity survive without reinterpretation");
     check(std::get<DirectoryEntry>(loaded.playlist->entries()[1]).recursive,
           "Recursive configuration survives");
     check(loaded.playback.shuffle && loaded.playback.loop && loaded.playback.item_limit == 2 &&

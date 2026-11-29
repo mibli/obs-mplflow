@@ -8,6 +8,7 @@ A media playlist source for OBS Studio, designed for music, videos and automated
 ## Features
 
 - Local audio and video playlists, including recursive directories and live edits.
+- Direct HTTP/HTTPS media URLs and internet radio streams.
 - Sequential or shuffled playback, looping and configurable completion limits.
 - Track metadata, elapsed time and estimated remaining session time.
 - Native OBS media controls, mixer, filters and scene transformations.
@@ -26,20 +27,23 @@ A media playlist source for OBS Studio, designed for music, videos and automated
 
 Manual skips do not count toward the completion limit. The remaining time is an estimate, not the trigger for switching. Switching is disabled by default; a removed destination clears the action, while a renamed destination retains its identity.
 
+## Adding remote media
+
+Choose **Add → URL…** and enter a direct `http://` or `https://` media address. Use 100% playback speed for playlists containing URLs. A live stream may have no known duration and can continue until stopped or skipped. The URL is saved with the playlist; do not include private credentials in URLs you intend to share.
+
 ## Installation
 
-Build and install manually using [BUILDING.md](BUILDING.md). Linux is the tested host platform; packaged releases and Windows validation are planned. This development revision changes the OBS source identity: remove the previous prototype module and recreate its sources in a backed-up scene collection.
+Build and install manually using [BUILDING.md](BUILDING.md). Linux is the tested host platform; packaged releases and Windows validation are planned. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
 
 ## Known limitations
 
 - Native OBS Media Source cannot reliably distinguish EOF from some decoding failures. Acceptance mode permits ambiguous endings after observed playback; automation requires separate opt-in. Some MP3 seeks may prematurely end playback.
-- Playback speed supported by the native backend is 1–200%. Out-of-range values are highlighted but remain editable.
+- Playback speed supported by the native backend is 1–200% for local files and 100% for URLs. Unsupported values are highlighted but remain editable.
 - Remaining time is approximate; gapless playback and frame-accurate scene transitions are not guaranteed.
-- URL playback is not currently supported by the OBS adapter.
+- Remote playback does not support seeking or background metadata probes. A disconnect after decoded output is an unverified end and may advance the playlist in acceptance mode. Automatic network reconnection is not a playlist feature. Ordinary website URLs (e.g. YouTube pages) are not supported. Remote playback still requires live OBS verification.
 
 ## Roadmap
 
-- Restore URL entry and remote media playback.
 - CMake installation targets and AUR packaging.
 - Lua-compatible playback, metadata and timing notifications and procedures.
 - Optional localization and Windows verification.

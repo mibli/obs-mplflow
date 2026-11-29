@@ -14,7 +14,6 @@ struct WindowOptions {
     bool simulate_environment = false;
     // Host mode keeps transport in the manager and closes the dialog on detach.
     bool embedded_transport = false;
-    bool allow_remote = true;
     QWidget* parent = nullptr;
     // Optional explicit export. Called on GUI thread with a fenced publication.
     std::function<void(const QString&, playback::PublishedState)> export_configuration;

@@ -5,6 +5,7 @@
 #include "adapters/qt/playlist_window.hpp"
 #include "support/mock_player.hpp"
 #include <QAbstractItemModelTester>
+#include <QAction>
 #include <QApplication>
 #include <QComboBox>
 #include <QLineEdit>
@@ -13,6 +14,7 @@
 #include <QSlider>
 #include <QTimer>
 #include <QTreeView>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -99,12 +101,16 @@ void host_window_contract() {
     QWidget parent;
     qt::WindowOptions options;
     options.embedded_transport = true;
-    options.allow_remote = false;
     options.parent = &parent;
     auto editor = qt::make_playlist_window(access, options);
     check(editor->parentWidget() == &parent && editor->isWindow(), "Host dialog is parented");
     check(editor->findChild<QSlider*>() && editor->findChild<QTreeView*>(),
           "Transport and tree are in the same dialog");
+    const auto actions = editor->findChildren<QAction*>();
+    check(
+        std::any_of(actions.begin(), actions.end(),
+                    [](const QAction* action) { return action->text() == QStringLiteral("URL…"); }),
+        "Host editor exposes URL insertion");
     editor->show();
     access->detach();
     runtime.reset();
@@ -201,6 +207,42 @@ void lifecycle_settings_contract() {
     speed->setText("100");
     check(speed->styleSheet().isEmpty(), "Supported speed restores theme color");
 }
+void remote_speed_warning_contract() {
+    // Contract: a URL occurrence changes only the presentation advice, not
+    // the persisted speed or the shared application's positive-value contract.
+    auto runtime = std::make_shared<ControllerRuntime>(std::make_unique<PlaybackController>(
+        std::make_shared<const Playlist>(
+            std::vector<Entry>{MediaItem{1, RemoteMedia{"https://example.invalid/radio"}, {}}}),
+        std::make_unique<MockPlayer>()));
+    qt::WindowOptions options;
+    options.embedded_transport = true;
+    auto editor = qt::make_playlist_window(runtime, options);
+    auto* speed = editor->findChild<QLineEdit*>("playbackSpeed");
+    check(speed && speed->styleSheet().isEmpty(), "100 percent is valid for URLs");
+    speed->setText("150");
+    check(!speed->styleSheet().isEmpty(), "URL warns for otherwise valid local speed");
+    QMetaObject::invokeMethod(speed, "editingFinished", Qt::DirectConnection);
+    const auto fence = runtime->post_fence();
+    check(fence.has_value(), "Speed fence accepted");
+    auto published = runtime->snapshot();
+    while (published->state.completed_fence < *fence) {
+        published = runtime->wait_for_change(published, std::chrono::seconds(2));
+        check(bool(published), "Runtime acknowledges URL speed edit");
+    }
+    check(published->state.player_options.speed_percent == 150,
+          "Unsupported URL speed remains persistable");
+    check(runtime->post(EditCommand{RemoveEntry{1}}), "Remove URL");
+    const auto removed = runtime->post_fence();
+    check(removed.has_value(), "Remove fence accepted");
+    while (published->state.completed_fence < *removed) {
+        published = runtime->wait_for_change(published, std::chrono::seconds(2));
+        check(bool(published), "Runtime acknowledges URL removal");
+    }
+    for (auto* timer : editor->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly))
+        QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
+    check(speed->text() == "150" && speed->styleSheet().isEmpty(),
+          "Removing final URL restores local-speed advice without changing speed");
+}
 } // namespace
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -209,6 +251,7 @@ int main(int argc, char** argv) {
         host_window_contract();
         host_action_controls_contract();
         lifecycle_settings_contract();
+        remote_speed_warning_contract();
         std::cout << "Qt model contract passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

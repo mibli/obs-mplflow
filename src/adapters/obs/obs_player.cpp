@@ -10,6 +10,7 @@
 #include <atomic>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace playlist::obs {
@@ -19,6 +20,19 @@ using namespace std::chrono_literals;
 namespace {
 using DataRef = std::unique_ptr<obs_data_t, decltype(&obs_data_release)>;
 using SourceRef = std::shared_ptr<obs_source_t>;
+
+// Limit the initial network-input feature to direct HTTP(S) resources. This
+// is a scheme/shape check, not a URL parser or a trust boundary. FFmpeg handles
+// the actual authority, escaping, redirects and format negotiation.
+bool supported_remote_url(std::string_view url) {
+    const auto prefix = url.starts_with("https://") ? 8u : url.starts_with("http://") ? 7u : 0u;
+    if (!prefix)
+        return false;
+    const auto authority = url.substr(prefix, url.find_first_of("/?#", prefix) - prefix);
+    return !authority.empty() && std::none_of(url.begin(), url.end(), [](unsigned char ch) {
+        return ch <= 0x20 || ch == 0x7f;
+    });
+}
 
 bool same_status(const PlayerStatus& a, const PlayerStatus& b) {
     return a.state == b.state && a.position == b.position && a.duration == b.duration &&
@@ -30,9 +44,9 @@ bool same_status(const PlayerStatus& a, const PlayerStatus& b) {
 // the independent parent-output worker queue via ObsOutput.
 struct Attempt {
     Attempt(PlaybackToken token, SourceRef source, ObsPlayer::Clock::time_point opened,
-            std::shared_ptr<ObsOutput> output)
-        : token(token), source(std::move(source)), opened(opened), output(std::move(output)),
-          signals(obs_source_get_signal_handler(this->source.get())) {
+            bool local_file, std::shared_ptr<ObsOutput> output)
+        : token(token), source(std::move(source)), opened(opened), local_file(local_file),
+          output(std::move(output)), signals(obs_source_get_signal_handler(this->source.get())) {
         signal_handler_connect(signals, "media_ended", on_ended, this);
         obs_source_add_audio_capture_callback(this->source.get(), on_audio, this);
         // Own one active/showing lease per attempt; parent lifecycle is controlled
@@ -75,6 +89,7 @@ struct Attempt {
     const PlaybackToken token;
     const SourceRef source;
     const ObsPlayer::Clock::time_point opened;
+    const bool local_file;
     const std::shared_ptr<ObsOutput> output;
     signal_handler_t* const signals;
     std::atomic<bool> ended{false};
@@ -212,21 +227,30 @@ struct ObsPlayer::Impl {
 
     std::optional<std::string> open(const LoadRequest& request) {
         const auto* local = std::get_if<LocalFile>(&request.location);
-        if (!local)
-            return "OBS backend spike does not support remote reconnect/EOF semantics yet";
-        if (!local->path.is_absolute())
-            return "OBS media source requires an absolute local path";
         if (request.options.speed_percent < 1 || request.options.speed_percent > 200)
             return "OBS Media Source supports speed from 1 to 200 percent";
 
-        std::u8string path;
-        try {
-            path = local->path.u8string();
-        } catch (const std::exception& e) {
-            return std::string{"Cannot encode media path as UTF-8: "} + e.what();
+        std::string locator;
+        if (local) {
+            if (!local->path.is_absolute())
+                return "OBS media source requires an absolute local path";
+            try {
+                const auto path = local->path.u8string();
+                locator.assign(path.begin(), path.end());
+            } catch (const std::exception& e) {
+                return std::string{"Cannot encode media path as UTF-8: "} + e.what();
+            }
+            if (locator.find('\0') != std::string::npos)
+                return "OBS media path contains an embedded NUL";
+        } else {
+            locator = std::get<RemoteMedia>(request.location).url;
+            if (!supported_remote_url(locator))
+                return "OBS remote input requires a direct http:// or https:// media URL";
+            // OBS 32.2.2 forces non-seekable network inputs to 100%. Do not
+            // silently violate the controller's loaded-speed/timing contract.
+            if (request.options.speed_percent != 100)
+                return "OBS remote media requires 100 percent playback speed";
         }
-        if (path.find(u8'\0') != std::u8string::npos)
-            return "OBS media path contains an embedded NUL";
 
         if (!(obs_get_source_output_flags("ffmpeg_source") & OBS_SOURCE_CONTROLLABLE_MEDIA))
             return "OBS ffmpeg_source is unavailable (load the obs-ffmpeg module)";
@@ -237,9 +261,26 @@ struct ObsPlayer::Impl {
         DataRef settings{obs_data_create(), obs_data_release};
         if (!settings)
             return "Cannot allocate OBS media source settings";
-        obs_data_set_bool(settings.get(), "is_local_file", true);
-        obs_data_set_string(settings.get(), "local_file", "");
-        obs_data_set_string(settings.get(), "ffmpeg_options", "protocol_whitelist=file");
+        const auto* input_key = local ? "local_file" : "input";
+        obs_data_set_bool(settings.get(), "is_local_file", local != nullptr);
+        obs_data_set_string(settings.get(), input_key, "");
+        if (local) {
+            obs_data_set_string(settings.get(), "ffmpeg_options", "protocol_whitelist=file");
+        } else {
+            // Keep the native network path (including its interrupt callback).
+            // Do not enable OBS's seekable option: that treats remote as local.
+            // Restrict nested FFmpeg protocols to HTTP(S) and their transports.
+            // rw_timeout is a per-I/O hint, not a hard shutdown deadline.
+            obs_data_set_bool(settings.get(), "seekable", false);
+            obs_data_set_string(settings.get(), "input_format", "");
+            obs_data_set_string(settings.get(), "ffmpeg_options",
+                                "protocol_whitelist=http,https,tcp,tls,httpproxy,crypto "
+                                "rw_timeout=10000000 tls_verify=1");
+            // Media Source has no reconnect-disable setting. Delay its retry;
+            // we retire the child on the first observed terminal signal/state.
+            obs_data_set_int(settings.get(), "reconnect_delay_sec", 60);
+            obs_data_set_bool(settings.get(), "log_changes", false);
+        }
         obs_data_set_bool(settings.get(), "looping", false);
         obs_data_set_bool(settings.get(), "restart_on_activate", false);
         obs_data_set_bool(settings.get(), "clear_on_media_end", true);
@@ -257,13 +298,14 @@ struct ObsPlayer::Impl {
         if (!obs_source_get_signal_handler(source.get()))
             return "OBS media source has no signal handler";
 
-        attempt_ = std::make_unique<Attempt>(request.token, std::move(source), now_(), output_);
+        attempt_ = std::make_unique<Attempt>(request.token, std::move(source), now_(),
+                                             local != nullptr, output_);
         // A separate data object avoids mutating the settings retained by OBS
         // before obs_source_update has applied them.
         DataRef input{obs_data_create(), obs_data_release};
         if (!input)
             return "Cannot allocate OBS media input settings";
-        obs_data_set_string(input.get(), "local_file", reinterpret_cast<const char*>(path.c_str()));
+        obs_data_set_string(input.get(), input_key, locator.c_str());
         obs_source_update(attempt_->source.get(), input.get());
         return {};
     }
@@ -313,6 +355,8 @@ struct ObsPlayer::Impl {
         }
         // Media Source conflates EOF and decoder failures. Preserve uncertainty
         // after output evidence, including audio that starts and ends between ticks.
+        // For a remote input this can also be a disconnection. The latched
+        // signal wins even if OBS has already tried to reconnect the child.
         // A terminal video width may reflect a preloaded frame, so use only a
         // readiness observation made on an earlier active sample for video.
         if (attempt.ended.load(std::memory_order_acquire) || state == OBS_MEDIA_STATE_ENDED) {
@@ -350,9 +394,9 @@ struct ObsPlayer::Impl {
                           false};
         if (duration > 0) {
             next.duration = Milliseconds{duration};
-            // OBS has no seekability query. Local finite media supports seek
-            // requests; success is not guaranteed by the public API.
-            next.seekable = true;
+            // A finite duration does not prove a remote stream is seekable.
+            // Local finite media keeps the existing best-effort seek contract.
+            next.seekable = attempt.local_file;
         }
         if (position >= 0)
             next.position = Milliseconds{position};

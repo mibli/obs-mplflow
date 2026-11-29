@@ -205,7 +205,6 @@ class Frontend final : public QObject {
         }
         qt::WindowOptions options;
         options.embedded_transport = true;
-        options.allow_remote = false; // Native player currently rejects remote input.
         options.parent = main_.data();
         options.edit_completion_action = [this, access = item.access](QWidget* parent) {
             guarded([&] { edit_completion_action(access, parent); });

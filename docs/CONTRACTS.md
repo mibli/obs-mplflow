@@ -17,8 +17,9 @@ The named cases and comments in `tests/` are the executable specification. This 
 | Timing | Unknown duration stays unknown; remaining estimates do not determine completion; display labels share quantized playback sample | timing-tests, qt-playlist-model-tests |
 | Persistence | Identity and high-water mark restored; invalid configuration rejected; acknowledged state serialized | persistence-tests, obs-source-contract-tests |
 | OBS | Independent source lifetimes; deferred decoder commands, observed readiness, stale-token rejection, audio forwarding and delegated rendering | obs-player-contract-tests, obs-source-contract-tests |
+| Remote media | Exact URL/identity persistence; network-mode decoder at 100%; no seeking or background metadata probe; unknown duration retained; timeout/failure/ambiguous end use existing accounting; old callbacks cannot affect replacements | persistence-tests, discovery-tests, obs-player-contract-tests, obs-source-contract-tests |
 | Notifications | Accepted terminal session fact only; FIFO when opted in; public signal retains provenance and current flag | playback-controller-tests, controller-runtime-tests, obs-source-contract-tests |
 | Scene automation | Disabled by default; UUID rename survives, missing target clears; no origin binding; current active program source and permitted provenance required | obs-source-contract-tests, qt-playlist-model-tests |
-| Presentation | Editor does not own runtime; controls consume snapshots; disabled selector remembers value; speed warning does not enforce backend range | qt-playlist-model-tests |
+| Presentation | Editor does not own runtime; controls consume snapshots; disabled selector remembers value; URL entry and speed warning do not enforce backend range | qt-playlist-model-tests |
 
 The OBS double exercises production adapter code but is not an ABI or real-decoder test. Host QA remains necessary for GUI, mixer, rendering, timing and scene transitions. Precise ordering at a simultaneous scene change/completion and complete audio-tail delivery are not guaranteed.

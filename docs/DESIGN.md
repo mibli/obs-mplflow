@@ -21,7 +21,7 @@ Dependencies point toward the core and application. Platform types never enter t
 
 Each OBS source owns its runtime, player, discovery worker and output bridge. Scene references to the same source share this state; distinct sources do not. `ControllerRuntime` serializes commands and publishes immutable snapshots. `RuntimeAccess` weakly references the runtime and synchronizes detachment before dependent host resources are destroyed. The editor never owns a source.
 
-`ObsPlayer` translates requests to video-tick operations, using a fresh private decoder and callback context per attempt. Decoder observations are token-scoped. Video rendering retains a decoder reference; audio capture copies data to a bounded worker queue for forwarding outside child locks. See [OBS backend](OBS_BACKEND.md) for limitations.
+`ObsPlayer` translates requests to video-tick operations, using a fresh private decoder and callback context per attempt. Decoder observations are token-scoped. Local and direct HTTP/HTTPS inputs use the same port and attempt lifetime; protocol, speed and seekability restrictions belong to the OBS adapter. No separate remote player or background network metadata probe is introduced. Video rendering retains a decoder reference; audio capture copies data to a bounded worker queue for forwarding outside child locks. See [OBS backend](OBS_BACKEND.md) for limitations.
 
 Discovery and metadata operate asynchronously through application ports; results correlate to current identity and request. The controller applies edits, not the worker. Qt consumes acknowledged snapshots and posts typed commands rather than mutating the playlist.
 

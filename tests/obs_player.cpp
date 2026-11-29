@@ -315,7 +315,7 @@ void unsupported_and_invalid_loads() {
     // Contract: unsupported media/options and a nonnull invalid OBS source
     // produce an attempt-scoped diagnostic rather than silent fallback.
     Fixture f;
-    f.player.load({1, RemoteMedia{"https://example.invalid/live"}, {}});
+    f.player.load({1, RemoteMedia{"file:///music/track.flac"}, {}});
     fake_obs::tick();
     f.failed(1);
     f.load(2, {false, false, 201});
@@ -340,6 +340,150 @@ void unsupported_and_invalid_loads() {
           "Invalid nonnull source and its settings are released");
 }
 
+void remote_load_and_transport() {
+    // Contract: a URL uses the native nonlocal decoder path, with the same
+    // token and deferred readiness rules as local playback. Remote duration
+    // does not imply seekability, and transport requests remain asynchronous.
+    Fixture f;
+    const std::string url = "https://example.invalid/live?channel=one&format=mp3";
+    f.player.load({10, RemoteMedia{url}, {true, true, 100}});
+    check(fake_obs::source_count() == 0 && f.player.status().state == PlayerState::loading,
+          "URL load is queued, not opened by the controller thread");
+    f.player.pause();
+    fake_obs::tick();
+    auto& child = fake_obs::source(0);
+    check(std::get<std::string>(child.initial.at("input")).empty() &&
+              child.subscribed_before_update &&
+              std::get<std::string>(child.settings.at("input")) == url &&
+              !child.settings.contains("local_file") &&
+              !std::get<bool>(child.settings.at("is_local_file")) &&
+              !std::get<bool>(child.settings.at("seekable")) &&
+              !std::get<bool>(child.settings.at("looping")) &&
+              !std::get<bool>(child.settings.at("restart_on_activate")) &&
+              std::get<bool>(child.settings.at("hw_decode")) &&
+              std::get<bool>(child.settings.at("close_when_inactive")) &&
+              std::get<long long>(child.settings.at("speed_percent")) == 100,
+          "Preserve the URL and options, using OBS's interruptible network mode");
+    check(std::get<std::string>(child.settings.at("ffmpeg_options")) ==
+                  "protocol_whitelist=http,https,tcp,tls,httpproxy,crypto "
+                  "rw_timeout=10000000 tls_verify=1" &&
+              std::get<long long>(child.settings.at("reconnect_delay_sec")) == 60 &&
+              !std::get<bool>(child.settings.at("log_changes")),
+          "Request restricted protocols, I/O timeout and delayed native reconnect");
+    child.state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::loading && child.pause_requests.empty(),
+          "Optimistic network PLAYING is not readiness");
+    f.ready(0, 0ms, 1s);
+    check(f.player.status().state == PlayerState::playing && !f.player.status().duration &&
+              f.player.status().position == 1s && !f.player.status().seekable &&
+              child.pause_requests == std::vector<bool>{true},
+          "Live stream can play without a duration; pending pause is delivered");
+    child.state = OBS_MEDIA_STATE_PAUSED;
+    fake_obs::tick();
+    f.player.resume();
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::paused &&
+              child.pause_requests == std::vector<bool>({true, false}),
+          "Resume is an operation on the current decoder");
+    child.state = OBS_MEDIA_STATE_PLAYING;
+    child.duration = 20000;
+    fake_obs::tick();
+    f.player.seek(12s);
+    fake_obs::tick();
+    check(f.player.status().duration == 20s && !f.player.status().seekable && child.seeks.empty(),
+          "Even a finite HTTP resource is not advertised as seekable");
+
+    f.player.stop();
+    fake_obs::ended(0);
+    fake_obs::tick();
+    check(f.player.status().state == PlayerState::stopped && child.stop_requests == 1 &&
+              child.releases == 1 && child.disconnected_before_release &&
+              f.events.back().token == 10,
+          "Manual stop retires the remote attempt without an end event");
+    const auto count = f.events.size();
+    fake_obs::ended(0);
+    fake_obs::tick();
+    check(f.events.size() == count, "Retired stream cannot publish a later reconnect/end");
+}
+
+void remote_terminal_and_replacement() {
+    // Contract: an unsuccessful network open fails, while an end after output
+    // is unverified even for a durationless stream. A reconnect state cannot
+    // erase latched termination, and stale callbacks cannot affect replacements.
+    Fixture f;
+    const auto load = [&](PlaybackToken token) {
+        f.player.load({token, RemoteMedia{"http://example.invalid/live"}, {}});
+        fake_obs::tick();
+    };
+    load(1);
+    fake_obs::ended(0);
+    fake_obs::tick();
+    f.failed(1);
+    load(2);
+    f.now += 5s;
+    fake_obs::tick();
+    f.failed(2);
+    check(fake_obs::source(1).releases == 1 &&
+              std::get<PlaybackFailed>(f.events.back().data).message.find("timed out") !=
+                  std::string::npos,
+          "Silent network open uses the bounded opening observation deadline");
+    load(3);
+    f.ready(2, 0ms, 4s);
+    fake_obs::ended(2);
+    fake_obs::source(2).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::tick();
+    f.unverified(3, 4s, {});
+    check(fake_obs::source(2).releases == 1, "Retire despite optimistic reconnect state");
+    fake_obs::tick();
+    check(fake_obs::source_count() == 3, "Adapter does not independently retry the stream");
+    load(4);
+    f.ready(3, 0ms, 2s);
+    fake_obs::ended(3);
+    fake_obs::source(3).state = OBS_MEDIA_STATE_ERROR;
+    fake_obs::tick();
+    f.failed(4);
+    load(5);
+    f.ready(4, 0ms, 3s);
+    f.player.load({6, LocalFile{"/music/track.flac"}, {}});
+    fake_obs::ended(4);
+    fake_obs::tick();
+    fake_obs::ended(4);
+    fake_obs::audio(4);
+    fake_obs::tick();
+    check(fake_obs::source(4).releases == 1 && fake_obs::source_count() == 6 &&
+              f.player.status().state == PlayerState::loading && f.events.back().token == 6,
+          "Old network end and audio cannot terminate a replacement local attempt");
+    f.ready(5);
+    check(f.player.status().seekable, "Local seeking remains available after URL playback");
+}
+
+void remote_request_validation() {
+    // Contract: unsupported URL schemes/shapes and non-native speed fail before
+    // allocating a child; the adapter never silently changes the requested rate.
+    Fixture f;
+    PlaybackToken token = 0;
+    for (const auto& url :
+         {std::string{}, std::string{"rtsp://example.invalid/live"},
+          std::string{"https:///missing-host"}, std::string{"https://"},
+          std::string{"http://example.invalid/a b"}, std::string{"https://example.invalid/a\n"},
+          std::string{"http://host/a\0b", 15}}) {
+        f.player.load({++token, RemoteMedia{url}, {}});
+        fake_obs::tick();
+        f.failed(token);
+    }
+    for (const unsigned speed : {1u, 99u, 101u, 200u}) {
+        f.player.load(
+            {++token, RemoteMedia{"https://example.invalid/track.mp3"}, {false, false, speed}});
+        fake_obs::tick();
+        f.failed(token);
+        check(std::get<PlaybackFailed>(f.events.back().data).message.find("100 percent") !=
+                  std::string::npos,
+              "Network speed mismatch has an explicit diagnostic");
+    }
+    check(fake_obs::source_count() == 0, "Invalid network requests do not create a decoder");
+}
+
 void independent_instances_and_unknown_duration() {
     // Contract: sources may reuse numeric tokens, but share no attempt state.
     Fixture a;
@@ -359,7 +503,7 @@ void independent_instances_and_unknown_duration() {
           "Video readiness and unknown timeline belong only to the matching instance");
     a.player.seek(1s);
     fake_obs::tick();
-    check(first.seeks.empty(), "Unknown duration is not seekable in the spike");
+    check(first.seeks.empty(), "Unknown duration is not seekable");
     a.player.set_event_sink({});
     const auto count = a.events.size();
     fake_obs::ended(0);
@@ -446,6 +590,59 @@ void controller_accepts_unverified_end_only_when_enabled() {
     check(fake_obs::source_count() == 2, "Completion limit wins over looping");
 }
 
+void controller_mixed_remote_playlist() {
+    // Contract: the actual controller applies the same failure and completion
+    // accounting to a mixed playlist. No new network retry/session policy is
+    // introduced; manual navigation never counts an interrupted stream.
+    auto playlist = std::make_shared<const Playlist>(
+        std::vector<Entry>{MediaItem{1, RemoteMedia{"https://example.invalid/bad"}, {}},
+                           MediaItem{2, RemoteMedia{"http://example.invalid/live"}, {}},
+                           MediaItem{3, LocalFile{"/music/track.flac"}, {}}});
+    PlaybackController controller{
+        playlist, std::make_unique<ObsPlayer>(), {}, {}, {false, false, 1}, {}, {}, {},
+        {},       UnverifiedEndPolicy::accept};
+    const auto drain = [&] {
+        while (controller.step()) {
+        }
+    };
+    controller.post(Start{});
+    drain();
+    fake_obs::tick();
+    fake_obs::ended(0);
+    fake_obs::tick();
+    drain();
+    check(controller.snapshot().current == 2 && controller.snapshot().completed_items == 0 &&
+              controller.snapshot().failed_items.contains(1),
+          "Failed URL advances without consuming the completion limit");
+    fake_obs::tick();
+    fake_obs::source(1).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::audio(1);
+    fake_obs::tick();
+    drain();
+    check(controller.snapshot().session == SessionState::active &&
+              !controller.snapshot().player.duration && !controller.snapshot().player.seekable,
+          "Active stream can have unknown duration");
+    controller.post(Next{});
+    drain();
+    fake_obs::tick();
+    fake_obs::ended(1);
+    fake_obs::tick();
+    drain();
+    check(controller.snapshot().current == 3 && controller.snapshot().completed_items == 0,
+          "Manual skip of a live URL never completes the session");
+    fake_obs::source(2).state = OBS_MEDIA_STATE_PLAYING;
+    fake_obs::audio(2);
+    fake_obs::tick();
+    drain();
+    fake_obs::ended(2);
+    fake_obs::tick();
+    drain();
+    check(controller.snapshot().session == SessionState::completed &&
+              controller.snapshot().completed_items == 1 &&
+              controller.snapshot().unverified_completed_items == 1,
+          "Accepted end of subsequent local media satisfies the same completion limit");
+}
+
 void detach_quiesces_sink() {
     // Contract: a callback can be in flight on the video thread while the
     // owner detaches. Coordinate both threads explicitly, without sleeps.
@@ -528,6 +725,10 @@ int main() {
         {"Replacement or stop during terminal cleanup suppresses stale publication",
          stale_terminal_publication},
         {"Unsupported requests and invalid source allocation", unsupported_and_invalid_loads},
+        {"Remote URL configuration, unknown duration and transport", remote_load_and_transport},
+        {"Remote opening, terminal observations and replacement", remote_terminal_and_replacement},
+        {"Remote URL and speed validation", remote_request_validation},
+        {"Mixed remote/local controller accounting", controller_mixed_remote_playlist},
         {"Independent instances and unknown timeline", independent_instances_and_unknown_duration},
         {"Controller rejects unverified OBS ends by default",
          controller_rejects_unverified_end_by_default},
