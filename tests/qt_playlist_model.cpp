@@ -1,8 +1,12 @@
 #include "adapters/qt/playlist_model.hpp"
+#include "adapters/qt/playlist_window.hpp"
 #include "support/mock_player.hpp"
 #include <QAbstractItemModelTester>
 #include <QApplication>
 #include <QPersistentModelIndex>
+#include <QSlider>
+#include <QTimer>
+#include <QTreeView>
 #include <iostream>
 #include <stdexcept>
 
@@ -74,11 +78,37 @@ void model_contract() {
     check(model.data(model.indexForId(2), Qt::ToolTipRole).toString().contains("scan failed"),
           "Discovery error exposed");
 }
+// Host mode embeds transport in the same widget and survives a detached runtime.
+void host_window_contract() {
+    auto controller =
+        std::make_unique<PlaybackController>(std::make_shared<const Playlist>(std::vector<Entry>{
+                                                 MediaItem{1, LocalFile{"/music/a.mp3"}, {}}}),
+                                             std::make_unique<MockPlayer>());
+    auto runtime = std::make_unique<ControllerRuntime>(std::move(controller));
+    const auto access = std::make_shared<RuntimeAccess>(*runtime);
+    QWidget parent;
+    qt::WindowOptions options;
+    options.embedded_transport = true;
+    options.allow_remote = false;
+    options.parent = &parent;
+    auto editor = qt::make_playlist_window(access, options);
+    check(editor->parentWidget() == &parent && editor->isWindow(), "Host dialog is parented");
+    check(editor->findChild<QSlider*>() && editor->findChild<QTreeView*>(),
+          "Transport and tree are in the same dialog");
+    editor->show();
+    access->detach();
+    runtime.reset();
+    // Deliver the existing refresh timer without sleeping or running a nested event loop.
+    for (auto* timer : editor->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly))
+        QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
+    check(!editor->isVisible(), "Detached editor closes without retaining runtime");
+}
 } // namespace
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     try {
         model_contract();
+        host_window_contract();
         std::cout << "Qt model contract passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

@@ -26,9 +26,11 @@ struct PlaybackPolicy {
     // Number of accepted completions per session. Strict mode counts only EOF.
     // nullopt is unlimited; zero is invalid.
     std::optional<std::size_t> item_limit;
+    bool operator==(const PlaybackPolicy&) const = default;
 };
 struct RefreshPolicy {
     bool on_track_change = false;
+    bool operator==(const RefreshPolicy&) const = default;
 };
 struct SetRefreshPolicy {
     RefreshPolicy policy;
@@ -46,6 +48,7 @@ struct LifecyclePolicy {
     VisibilityBehavior visibility = VisibilityBehavior::continue_playback;
     RestartBehavior restart = RestartBehavior::first_item;
     bool require_streaming = false;
+    bool operator==(const LifecyclePolicy&) const = default;
 };
 struct SetLifecyclePolicy {
     LifecyclePolicy policy;
@@ -158,6 +161,9 @@ struct ControllerSnapshot {
     UnverifiedEndPolicy unverified_end_policy = UnverifiedEndPolicy::reject;
     // Subset of completed_items; never includes rejected ends, skips or failures.
     std::size_t unverified_completed_items = 0;
+    // Advances on committed user configuration changes and changed nonautomatic scans.
+    // Not persisted; hosts may coalesce save requests independently of playback updates.
+    std::uint64_t configuration_revision = 0;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -203,6 +209,7 @@ class PlaybackController final {
     void cancel_discovery(ItemId id);
     void handle_edit(const EditCommand& command);
     void replace_playlist(Playlist playlist, bool defer_empty_stop = false);
+    void commit_configuration_edit(Playlist playlist);
     void load(ItemId id);
     void stop(SessionState state);
     enum class AdvanceReason { manual, eof, unverified_end };
@@ -247,6 +254,7 @@ class PlaybackController final {
     std::string policy_error_;
     std::size_t completed_items_ = 0;
     std::size_t unverified_completed_items_ = 0;
+    std::uint64_t configuration_revision_ = 0;
     const UnverifiedEndPolicy unverified_end_policy_;
     std::map<ItemId, std::string> failed_items_;
     // Frozen candidate set for one consecutive failure episode. New discoveries

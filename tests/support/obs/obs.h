@@ -115,6 +115,9 @@ obs_data_t* obs_data_array_item(obs_data_array_t*, size_t);
 const char* obs_data_get_string(obs_data_t*, const char*);
 long long obs_data_get_int(obs_data_t*, const char*);
 bool obs_data_get_bool(obs_data_t*, const char*);
+void obs_data_set_default_string(obs_data_t*, const char*, const char*);
+void obs_data_unset_user_value(obs_data_t*, const char*);
+void* obs_source_get_type_data(obs_source_t*);
 void obs_data_set_default_bool(obs_data_t*, const char*, bool);
 void obs_data_set_default_int(obs_data_t*, const char*, long long);
 constexpr uint32_t OBS_SOURCE_VIDEO = 1, OBS_SOURCE_AUDIO = 2, OBS_SOURCE_CUSTOM_DRAW = 8;
@@ -156,5 +159,7 @@ struct obs_source_info {
     void (*get_defaults)(obs_data_t*);
     obs_properties_t* (*get_properties)(void*);
     int icon_type;
+    void* type_data;
+    void (*free_type_data)(void*);
 };
 void obs_register_source(const obs_source_info*);

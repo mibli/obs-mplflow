@@ -62,6 +62,9 @@ bool wait_for_audio(size_t index, size_t count) {
                                  [&] { return source(index).output_audio.size() >= count; });
 }
 void reset() {
+    if (registered.free_type_data)
+        registered.free_type_data(registered.type_data);
+    registered = {};
     ticks.clear();
     sources.clear();
     available = true;
@@ -316,6 +319,17 @@ bool obs_data_get_bool(obs_data_t* data, const char* key) {
             return *value;
     return false;
 }
+void obs_data_set_default_string(obs_data_t* data, const char* key, const char* value) {
+    data->values.try_emplace(key, std::string(value));
+}
+void obs_data_unset_user_value(obs_data_t* data, const char* key) {
+    data->values.erase(key);
+    if (std::string(key) == "files")
+        data->files.clear();
+}
+void* obs_source_get_type_data(obs_source_t*) {
+    return registered.type_data;
+}
 void obs_data_set_default_bool(obs_data_t* data, const char* key, bool value) {
     data->values.try_emplace(key, value);
 }
@@ -338,5 +352,7 @@ void obs_properties_add_bool(obs_properties_t*, const char*, const char*) {
 void obs_properties_add_int(obs_properties_t*, const char*, const char*, int, int, int) {
 }
 void obs_register_source(const obs_source_info* info) {
+    if (registered.free_type_data)
+        registered.free_type_data(registered.type_data);
     registered = *info;
 }

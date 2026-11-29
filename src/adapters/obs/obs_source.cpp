@@ -1,15 +1,18 @@
 #include "adapters/discovery/worker.hpp"
-#include "adapters/obs/native_settings.hpp"
+#include "adapters/obs/editor_registry.hpp"
 #include "adapters/obs/obs_output.hpp"
 #include "adapters/obs/obs_player.hpp"
-#include "adapters/persistence/json_codec.hpp"
+#include "adapters/obs/source_settings.hpp"
 #include "application/playback/controller_runtime.hpp"
 
 #include <obs-module.h>
 
-#include <limits>
 #include <stdexcept>
 #include <utility>
+
+#ifdef PLAYLIST_OBS_QT_EDITOR
+#include "adapters/obs/obs_frontend.hpp"
+#endif
 
 OBS_DECLARE_MODULE()
 
@@ -19,11 +22,6 @@ using namespace std::chrono_literals;
 
 namespace {
 constexpr char source_id[] = "experimental_playlist_source";
-constexpr char files_key[] = "files";
-constexpr char state_key[] = "playlist_state";
-constexpr char shuffle_key[] = "shuffle";
-constexpr char loop_key[] = "loop";
-constexpr char limit_key[] = "item_limit";
 constexpr auto end_policy =
 #ifdef PLAYLIST_OBS_ACCEPT_UNVERIFIED_ENDS
     UnverifiedEndPolicy::accept;
@@ -31,83 +29,29 @@ constexpr auto end_policy =
     UnverifiedEndPolicy::reject;
 #endif
 
-struct Settings {
-    std::vector<std::filesystem::path> files;
-    PlaybackPolicy policy;
-};
-
-Settings read_settings(obs_data_t* data) {
-    Settings settings;
-    using ArrayRef = std::unique_ptr<obs_data_array_t, decltype(&obs_data_array_release)>;
-    using DataRef = std::unique_ptr<obs_data_t, decltype(&obs_data_release)>;
-    const ArrayRef files{obs_data_get_array(data, files_key), obs_data_array_release};
-    if (files) {
-        for (size_t i = 0; i < obs_data_array_count(files.get()); ++i) {
-            const DataRef item{obs_data_array_item(files.get(), i), obs_data_release};
-            if (!item)
-                throw std::invalid_argument("Invalid OBS file list item");
-            const std::string path = obs_data_get_string(item.get(), "value");
-            auto native = std::filesystem::path(std::u8string(path.begin(), path.end()));
-            if (!native.is_absolute())
-                throw std::invalid_argument("OBS file list requires absolute paths");
-            settings.files.push_back(std::move(native));
-        }
-    }
-    const auto limit = obs_data_get_int(data, limit_key);
-    if (limit < 0 || static_cast<unsigned long long>(limit) > std::numeric_limits<size_t>::max())
-        throw std::invalid_argument("Invalid OBS completion limit");
-    settings.policy = {obs_data_get_bool(data, shuffle_key), obs_data_get_bool(data, loop_key),
-                       limit ? std::optional<size_t>{static_cast<size_t>(limit)} : std::nullopt};
-    return settings;
-}
-
-std::vector<Command> plan(const ControllerSnapshot& state, const Settings& settings) {
-    auto commands = plan_local_files(*state.playlist, settings.files);
-    if (state.policy.shuffle != settings.policy.shuffle ||
-        state.policy.loop != settings.policy.loop ||
-        state.policy.item_limit != settings.policy.item_limit)
-        commands.push_back(SetPlaybackPolicy{settings.policy});
-    return commands;
-}
-
-// OBS create/update/video_tick own the settings mailbox. Runtime is never
-// replaced during source lifetime; transport readers use immutable snapshots.
+// Runtime and output remain exclusively owned by the source. Editor access is
+// detachable and never retains an OBS source or player.
 class Source final {
   public:
-    Source(obs_data_t* data, obs_source_t* parent) : output_(std::make_shared<ObsOutput>(parent)) {
-        const auto desired = read_settings(data);
-        persistence::Configuration config;
-        config.playlist = std::make_shared<const Playlist>();
-        const std::string saved = obs_data_get_string(data, state_key);
-        if (!saved.empty())
-            config = persistence::json::deserialize(saved);
+    Source(obs_data_t* data, obs_source_t* parent)
+        : output_(std::make_shared<ObsOutput>(parent)), parent_(parent) {
+        const auto config = read_configuration(data);
         auto controller = persistence::restore(
             config, std::make_unique<ObsPlayer>(10s, ObsPlayer::Clock::now, output_),
             discovery::make_default_worker(), end_policy);
-        // Queue initial configuration before any activation/transport command.
-        for (auto& command : plan(controller->snapshot(), desired))
-            controller->post(std::move(command));
         runtime_ = std::make_unique<ControllerRuntime>(std::move(controller));
-        fence_ = runtime_->post_fence();
+        access_ = std::make_shared<RuntimeAccess>(*runtime_);
+        const auto* registry =
+            static_cast<std::shared_ptr<EditorRegistry>*>(obs_source_get_type_data(parent));
+        if (!registry || !*registry)
+            throw std::runtime_error("Playlist source registry unavailable");
+        registry_ = *registry;
+        registry_->add(parent_, access_);
     }
 
-    void update(obs_data_t* data) {
-        desired_ = read_settings(data);
-    }
-
-    void tick() {
-        const auto state = runtime_->snapshot();
-        if (fence_ && state->state.completed_fence < *fence_)
-            return;
-        fence_.reset();
-        if (desired_) {
-            auto desired = std::exchange(desired_, std::nullopt);
-            auto commands = plan(state->state, *desired);
-            for (auto& command : commands)
-                post(std::move(command));
-            if (!commands.empty())
-                fence_ = runtime_->post_fence();
-        }
+    ~Source() {
+        access_->detach();
+        registry_->remove(parent_);
     }
 
     void post(Command command) {
@@ -120,10 +64,9 @@ class Source final {
     }
 
     void save(obs_data_t* data) const {
-        // Save one coherent acknowledged revision. Native file/policy fields
-        // are independently saved by OBS, and are reconciled on the next load.
-        const auto json = persistence::json::serialize(persistence::capture(snapshot()->state));
-        obs_data_set_string(data, state_key, json.c_str());
+        // Host save may hold libobs source locks. Never wait here for the
+        // controller, decoder, filesystem or GUI. Capture one publication.
+        write_configuration(data, snapshot()->state);
     }
 
     void play_pause(bool pause) {
@@ -175,8 +118,9 @@ class Source final {
 
   private:
     std::unique_ptr<ControllerRuntime> runtime_;
-    std::optional<Settings> desired_;
-    std::optional<uint64_t> fence_;
+    obs_source_t* parent_;
+    std::shared_ptr<EditorRegistry> registry_;
+    std::shared_ptr<RuntimeAccess> access_;
 };
 
 template <class F> void guarded(void* data, F&& f) noexcept {
@@ -212,9 +156,6 @@ void* create(obs_data_t* data, obs_source_t* parent) noexcept {
 void destroy(void* data) noexcept {
     delete static_cast<Source*>(data);
 }
-void update(void* data, obs_data_t* settings) noexcept {
-    guarded(data, [&](Source& source) { source.update(settings); });
-}
 void save(void* data, obs_data_t* settings) noexcept {
     guarded(data, [&](Source& source) { source.save(settings); });
 }
@@ -223,9 +164,6 @@ void activate(void* data) noexcept {
 }
 void deactivate(void* data) noexcept {
     guarded(data, [](Source& source) { source.post(SetSourceActive{false}); });
-}
-void tick(void* data, float) noexcept {
-    guarded(data, [](Source& source) { source.tick(); });
 }
 void render(void* data, gs_effect_t*) noexcept {
     guarded(data, [](Source& source) { source.output_->render(); });
@@ -272,25 +210,11 @@ obs_media_state state(void* data) noexcept {
     return query(data, OBS_MEDIA_STATE_ERROR, [](Source& source) { return source.state(); });
 }
 void defaults(obs_data_t* data) noexcept {
-    obs_data_set_default_bool(data, shuffle_key, false);
-    obs_data_set_default_bool(data, loop_key, false);
-    obs_data_set_default_int(data, limit_key, 0);
-}
-obs_properties_t* properties(void*) noexcept {
-    auto* props = obs_properties_create();
-    if (!props)
-        return nullptr;
-    obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
-    obs_properties_add_editable_list(props, files_key, "Local media files",
-                                     OBS_EDITABLE_LIST_TYPE_FILES, "All files (*)", nullptr);
-    obs_properties_add_bool(props, shuffle_key, "Shuffle");
-    obs_properties_add_bool(props, loop_key, "Loop");
-    obs_properties_add_int(props, limit_key, "Completion limit (0 = unlimited)", 0, 1000000, 1);
-    return props;
+    obs_data_set_default_string(data, configuration_key, "");
 }
 } // namespace
 
-void register_source() noexcept {
+void register_source(const std::shared_ptr<EditorRegistry>& registry) {
     obs_source_info info{};
     info.id = source_id;
     info.type = OBS_SOURCE_TYPE_INPUT;
@@ -299,11 +223,9 @@ void register_source() noexcept {
     info.get_name = name;
     info.create = create;
     info.destroy = destroy;
-    info.update = update;
     info.save = save;
     info.activate = activate;
     info.deactivate = deactivate;
-    info.video_tick = tick;
     info.video_render = render;
     info.get_width = width;
     info.get_height = height;
@@ -318,13 +240,34 @@ void register_source() noexcept {
     info.media_set_time = set_time;
     info.media_get_state = state;
     info.get_defaults = defaults;
-    info.get_properties = properties;
     info.icon_type = OBS_ICON_TYPE_MEDIA;
+    info.type_data = new std::shared_ptr<EditorRegistry>(registry);
+    info.free_type_data = [](void* data) {
+        delete static_cast<std::shared_ptr<EditorRegistry>*>(data);
+    };
     obs_register_source(&info);
 }
 } // namespace playlist::obs
 
 bool obs_module_load() {
-    playlist::obs::register_source();
-    return true;
+    try {
+        auto registry = std::make_shared<playlist::obs::EditorRegistry>();
+        playlist::obs::register_source(registry);
+#ifdef PLAYLIST_OBS_QT_EDITOR
+        // Registration remains usable even if no GUI frontend is available.
+        playlist::obs::install_frontend(std::move(registry));
+#endif
+        return true;
+    } catch (const std::exception& e) {
+        blog(LOG_ERROR, "Playlist module load: %s", e.what());
+        return false;
+    } catch (...) {
+        return false;
+    }
 }
+
+#ifdef PLAYLIST_OBS_QT_EDITOR
+void obs_module_unload() {
+    playlist::obs::uninstall_frontend();
+}
+#endif

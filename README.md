@@ -1,10 +1,56 @@
-# Playlist source — v24 experimental OBS host
+# Playlist source — v25 Qt editor in OBS
 
 A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin implementation code is copied into this tree. The preview uses a silent simulated player; an experimental optional OBS Media Source adapter exists since v22, and v24 adds a loadable source target with native controls and parent output routing. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
 
+## v25 — live Qt playlist manager
+
+Add **Playlist Source (experimental)** to a scene, then open **Tools > Edit playlist >
+<source name>**. The existing Qt manager edits the live source, not a second preview
+runtime. Transport and seek are embedded; no separate video preview. Native media
+controls remain. No standard OBS properties form is registered. Separate sources
+have independent editors; reopening one raises its existing window. Closing the
+editor does not stop playback.
+
+Build using matching OBS 32.2.2 libobs and obs-frontend-api development packages,
+the same Qt 6 installation as OBS, Boost headers and optionally FFmpeg:
+
+```sh
+cmake -S . -B build-obs \
+  -DBUILD_PREVIEW=OFF -DBUILD_METADATA_PROVIDER=ON \
+  -DBUILD_JSON_CODEC=ON -DBUILD_OBS_PLUGIN=ON \
+  -DBUILD_OBS_QT_EDITOR=ON -DOBS_ACCEPT_UNVERIFIED_ENDS=ON
+cmake --build build-obs -j
+ctest --test-dir build-obs --output-on-failure
+```
+
+Set `BUILD_METADATA_PROVIDER=OFF` if the optional FFmpeg SDK is unavailable.
+Acceptance mode is recommended following the v24 host report; strict default
+unchanged. Quit OBS and replace the old module using the installation instructions
+below. Back up the scene collection before testing migration.
+
+`playlist_state` is the authoritative JSON string in source settings. Read at
+creation and written from an acknowledged runtime snapshot on OBS save. No native
+properties or live `obs_source_update` replacement is registered. Absent/empty JSON
+migrates v24 file list/policies; nonempty JSON wins over obsolete fields. Malformed
+JSON fails creation rather than silently losing data. Successful save unsets legacy
+fields. Headless builds support JSON creation/native transport but no editor.
+This is not yet a live external configuration API. Committed user edits request
+an OBS save via a coalescing frontend timer; pending edits/scans are not synchronously
+flushed on shutdown. Verify persistence after acknowledged edits.
+
+Smoke test: open two editors, edit local files/directories, shuffle, metadata,
+settings and transport; close/reopen without resetting playback; remove sources
+(including with a file picker open), change collections, exit with editors open.
+Restart OBS and verify identities, order, recursion and policies. Test streaming
+gate on a safe test stream. URL creation hidden (OBS backend rejects remote input).
+The v24 host test passed registration, playback, mixer, video, transport, completion
+limit, independence, scene switches and shutdown (0 reported leaks). MP3 seek can
+terminate playback and mixer visibility can lag; unchanged. No v25 host/Qt build
+verified in development container.
+
 ## v24 — first real OBS smoke-test build
 
-**Experimental, not yet validated in real OBS.** Use a disposable scene collection,
+**Historical v24 instructions.** v24 was subsequently tested in real OBS; see above. Use a disposable scene collection,
 not a live stream. Install the matching OBS 32.2.2 development SDK and Boost headers.
 The standalone preview is unchanged. For a minimal OBS-only build:
 

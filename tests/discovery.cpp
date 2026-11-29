@@ -88,6 +88,30 @@ struct Fixture {
         drain();
     }
 };
+void configuration_save_revision() {
+    using Paths = std::vector<std::filesystem::path>;
+    Fixture f({DirectoryEntry{1, "/music", {}, false}});
+    auto revision = [&] { return f.controller.snapshot().configuration_revision; };
+    check(revision() == 0, "Restored configuration starts clean");
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    check(revision() == 1, "Changed nonautomatic scan requests save");
+    auto probe = f.discovery->requests.back();
+    Metadata tags;
+    tags.title = "Title";
+    f.deliver(probe, tags);
+    check(revision() == 1, "Metadata alone does not request save");
+    f.command(RequestDirectoryScan{1});
+    check(revision() == 1, "Scan request alone is not a committed change");
+    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    check(revision() == 1, "Identical manual scan stays clean");
+    f.command(RequestDirectoryScan{1, true});
+    check(revision() == 2, "Recursion edit requests save immediately");
+    f.deliver(f.latest_scan(1), Failure{"Unavailable"});
+    check(revision() == 2, "Failed scan does not request save");
+    f.command(RequestDirectoryScan{1});
+    f.deliver(f.latest_scan(1), Paths{"/music/b.mp3"});
+    check(revision() == 3, "Changed manual scan requests another save");
+}
 void scans_and_metadata() {
     // Contract: superseded results cannot replace a newer directory revision;
     // a failed refresh retains children and a successful empty refresh removes them.
@@ -205,6 +229,8 @@ void boundary_reconciliation() {
     f.player->finish();
     f.drain();
     const auto after = f.controller.snapshot();
+    check(after.configuration_revision == before.configuration_revision,
+          "Automatic boundary refresh does not request a save");
     check(after.playlist->index_of(a) == 0 && !after.playlist->index_of(b),
           "Surviving identity preserved");
     check(after.current == after.playlist->at(1)->id && after.current != b &&
@@ -581,6 +607,7 @@ void worker_coalesces() {
 } // namespace
 int main() {
     try {
+        configuration_save_revision();
         scans_and_metadata();
         stale_probe_and_removal();
         activation_waits_and_probe_merges();
@@ -596,7 +623,7 @@ int main() {
         directory_reconfiguration_options();
         actual_worker();
         worker_coalesces();
-        std::cout << "PASS: fifteen discovery contracts\n";
+        std::cout << "PASS: sixteen discovery contracts\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

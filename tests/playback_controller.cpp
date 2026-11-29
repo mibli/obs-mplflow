@@ -60,6 +60,29 @@ struct Fixture {
     }
 };
 
+void committed_configuration_revisions() {
+    Fixture f;
+    auto revision = [&] { return f.controller.snapshot().configuration_revision; };
+    check(revision() == 0, "Initial configuration is clean");
+    f.command(SetPlaybackPolicy{{true, true, 2}});
+    check(revision() == 1, "Changed playback policy requests save");
+    f.command(SetPlaybackPolicy{{true, true, 2}});
+    f.command(SetPlaybackPolicy{{false, false, 0}});
+    check(revision() == 1, "Repeated and invalid policy do not request save");
+    f.command(SetPlayerOptions{{true, false, 120}});
+    f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_when_inactive}});
+    f.command(SetRefreshPolicy{{true}});
+    check(revision() == 4, "Each changed persisted policy requests save");
+    f.command(EditCommand{MoveEntry{2, 0}});
+    check(revision() == 5, "Committed order change requests save");
+    f.command(EditCommand{UpdateMetadata{1, Metadata{}}});
+    f.command(EditCommand{RemoveEntry{999}});
+    f.start();
+    f.player->advance(1s);
+    f.drain();
+    check(revision() == 5, "Metadata, rejected edit and playback do not request save");
+}
+
 void start_and_natural_completion() {
     // Contract: starting loads configured order; only natural final EOF completes a session.
     Fixture f;
@@ -1007,6 +1030,7 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"Only committed configuration changes request saves", committed_configuration_revisions},
         {"Queued append and attempt-scoped seek", queued_ui_commands},
         {"Next-load decoder options and mixed-speed estimates", next_load_options},
         {"Explicit shuffled selection releases future history", explicit_shuffle_jump},

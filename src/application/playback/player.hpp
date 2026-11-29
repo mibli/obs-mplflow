@@ -20,6 +20,7 @@ struct PlayerOptions {
     bool hardware_decoding = false;
     bool close_when_inactive = false;
     unsigned speed_percent = 100;
+    bool operator==(const PlayerOptions&) const = default;
 };
 
 struct LoadRequest {

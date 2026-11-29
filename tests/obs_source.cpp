@@ -1,3 +1,4 @@
+#include "adapters/obs/editor_registry.hpp"
 #include "adapters/persistence/json_codec.hpp"
 #include "support/obs/fake_obs.hpp"
 #include <chrono>
@@ -18,7 +19,8 @@ void pump(const obs_source_info& info, void* source, Predicate predicate) {
         if (std::chrono::steady_clock::now() >= deadline)
             throw std::runtime_error("Host callback test timed out");
         fake_obs::tick();
-        info.video_tick(source, 0.016f);
+        if (info.video_tick)
+            info.video_tick(source, 0.016f);
         std::this_thread::yield();
     }
 }
@@ -43,7 +45,11 @@ void source_contract() {
     auto* parent = obs_source_create_private("parent", "parent", settings);
     auto* source = info.create(settings, parent);
     check(source != nullptr, "Source creates with local settings");
-    obs_properties_destroy(info.get_properties(source));
+    check(!info.get_properties && !info.update, "No native editor or live settings replacement");
+    const auto registry =
+        *static_cast<std::shared_ptr<playlist::obs::EditorRegistry>*>(info.type_data);
+    const auto access = registry->find(parent);
+    check(access && access->connected(), "Live runtime is accessible without owning source");
     auto saved = [&] {
         info.save(source, settings);
         return playlist::persistence::json::deserialize(
@@ -51,12 +57,17 @@ void source_contract() {
     };
     pump(info, source, [&] { return saved().playlist->entries().size() == 3; });
     auto original = saved();
-    fake_obs::set_files(settings, {"/music/b.mp3", "/music/a.mp3", "/music/a.mp3"});
-    info.update(source, settings);
+    using namespace playlist::playback;
+    check(access->post(EditCommand{MoveEntry{ids(original)[1], 0}}), "Editor move accepted");
     pump(info, source, [&] { return ids(saved())[0] == ids(original)[1]; });
     auto reordered = saved();
     check(ids(reordered)[1] == ids(original)[0] && ids(reordered)[2] == ids(original)[2],
           "Reordering retains duplicate occurrence identities");
+    check(registry->take_save_request() && !registry->take_save_request(),
+          "Committed edit requests one coalesced save");
+    registry->set_streaming(true);
+    pump(info, source, [&] { return access->snapshot()->state.streaming_established; });
+    check(!registry->take_save_request(), "Environment facts do not request save");
     info.activate(source);
     info.media_play_pause(source, false);
     pump(info, source, [&] { return fake_obs::source_count() >= 2; });
@@ -87,21 +98,39 @@ void source_contract() {
           "Stop retires decoder and active lease");
     info.save(source, settings);
     info.destroy(source);
+    check(!access->connected() && !registry->find(parent) && !access->post(Start{}) &&
+              !access->post_fence() && access->snapshot(),
+          "Editor survives detach without runtime access");
     check(fake_obs::callback_count() == 0, "Destroy removes global tick");
+    // Stale v24 fields must never override a full JSON configuration.
+    fake_obs::set_files(settings, {"/music/stale.mp3"});
+    obs_data_set_bool(settings, "shuffle", true);
     source = info.create(settings, parent);
     check(source != nullptr, "Saved source restores");
-    check(ids(saved()) == ids(reordered), "Restore preserves saved identity and order");
+    check(ids(saved()) == ids(reordered) && !saved().playback.shuffle,
+          "JSON restores identity, order and policy independently of obsolete fields");
+    const auto restored = registry->find(parent);
+    check(restored != access && restored->connected(), "Recreated source has a new access handle");
+    pump(info, source, [&] { return restored->snapshot()->state.streaming_established; });
+    check(
+        restored->post(EditCommand{InsertDirectory{std::nullopt, "/missing-v25-directory", true}}),
+        "Directory edit reaches existing runtime");
+    pump(info, source, [&] { return saved().playlist->entries().size() == 4; });
+    check(std::get<playlist::DirectoryEntry>(saved().playlist->entries().back()).recursive,
+          "JSON exports directory configuration");
     info.destroy(source);
     obs_source_release(parent);
     obs_data_release(settings);
     check(fake_obs::callback_count() == 0 && fake_obs::live_settings() == 0,
           "All test resources retired");
+    fake_obs::reset();
 }
 } // namespace
 int main() {
     try {
         source_contract();
-        std::cout << "PASS: registration, native settings, transport, routing and persistence\n";
+        std::cout << "PASS: registration, live editor access, transport, routing, migration and "
+                     "JSON persistence\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

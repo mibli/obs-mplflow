@@ -1,5 +1,5 @@
-#include "application/playback/controller_runtime.hpp"
 #include "adapters/discovery/worker.hpp"
+#include "application/playback/runtime_access.hpp"
 #include "support/mock_player.hpp"
 
 #include <iostream>
@@ -194,6 +194,22 @@ void execution_failure() {
     }
     check(stopped, "Backend stopped before runtime destruction returns");
 }
+void detachable_editor_access() {
+    auto runtime = std::make_unique<ControllerRuntime>(make_controller());
+    auto access = std::make_shared<RuntimeAccess>(*runtime);
+    check(access->connected(), "Editor capability initially connected");
+    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}}),
+          "Editor posts to the existing runtime");
+    const auto fence = access->post_fence();
+    check(fence.has_value(), "Editor fence accepted");
+    auto published = await(*runtime, [&](const auto& s) { return s.completed_fence >= *fence; });
+    access->detach();
+    runtime.reset();
+    check(!access->connected() && !access->post(Start{}) && !access->post_fence(),
+          "Detached editor rejects commands and fences after destruction");
+    check(access->snapshot() == published, "Detached editor retains immutable last publication");
+    access->detach();
+}
 void fence_acknowledges_prior_commands() {
     ControllerRuntime runtime(make_controller());
     check(runtime.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}}),
@@ -216,7 +232,8 @@ int main() {
         idle_shutdown();
         execution_failure();
         fence_acknowledges_prior_commands();
-        std::cout << "Six runtime contracts passed\n";
+        detachable_editor_access();
+        std::cout << "Seven runtime contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

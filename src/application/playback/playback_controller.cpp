@@ -138,7 +138,8 @@ ControllerSnapshot PlaybackController::snapshot() const {
             options_,
             completed_fence_,
             unverified_end_policy_,
-            unverified_completed_items_};
+            unverified_completed_items_,
+            configuration_revision_};
 }
 
 PlaybackTiming PlaybackController::timing() const {
@@ -210,6 +211,42 @@ void PlaybackController::replace_playlist(Playlist playlist, bool defer_empty_st
     }
 }
 
+// Within one source, a locator replacement always allocates a fresh ID.
+// Compare the persistent hierarchy by identity, order and directory recursion,
+// excluding metadata (which changes independently of configuration).
+static bool same_configuration(const Playlist& a, const Playlist& b) {
+    const auto& left = a.entries();
+    const auto& right = b.entries();
+    if (left.size() != right.size())
+        return false;
+    for (size_t i = 0; i < left.size(); ++i) {
+        if (left[i].index() != right[i].index())
+            return false;
+        if (const auto* media = std::get_if<MediaItem>(&left[i])) {
+            if (media->id != std::get<MediaItem>(right[i]).id)
+                return false;
+        } else {
+            const auto& x = std::get<DirectoryEntry>(left[i]);
+            const auto& y = std::get<DirectoryEntry>(right[i]);
+            if (x.id != y.id || x.recursive != y.recursive ||
+                x.children.size() != y.children.size())
+                return false;
+            for (size_t j = 0; j < x.children.size(); ++j) {
+                if (x.children[j].id != y.children[j].id)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+void PlaybackController::commit_configuration_edit(Playlist playlist) {
+    const bool changed = !same_configuration(*playlist_, playlist);
+    replace_playlist(std::move(playlist));
+    if (changed)
+        ++configuration_revision_;
+}
+
 void PlaybackController::handle_edit(const EditCommand& command) {
     try {
         if (const auto* configure = std::get_if<ConfigureDirectory>(&command)) {
@@ -257,7 +294,7 @@ void PlaybackController::handle_edit(const EditCommand& command) {
             cancel_discovery(refresh->id);
         if (const auto* metadata = std::get_if<UpdateMetadata>(&command))
             cancel_discovery(metadata->id);
-        replace_playlist(std::move(next));
+        commit_configuration_edit(std::move(next));
         edit_error_.clear();
         reevaluate_activation();
     } catch (const std::invalid_argument& error) {
@@ -318,7 +355,7 @@ void PlaybackController::request_manual_scan(const RequestDirectoryScan& request
         if (scan.recursive != directory->recursive) {
             auto next = edit::set_directory_recursive(*playlist_, request.id, scan.recursive);
             cancel_discovery(request.id);
-            replace_playlist(std::move(next));
+            commit_configuration_edit(std::move(next));
         }
         submit_discovery(request.id, std::move(scan));
         edit_error_.clear();
@@ -366,6 +403,7 @@ void PlaybackController::set_refresh_policy(RefreshPolicy policy) {
     if (refresh_policy_.on_track_change == policy.on_track_change)
         return;
     refresh_policy_ = policy;
+    ++configuration_revision_;
     if (!policy.on_track_change) {
         const auto pending = automatic_scans_;
         for (const auto id : pending)
@@ -434,8 +472,12 @@ void PlaybackController::handle(const discovery::Result& result) {
             return;
         }
         try {
-            replace_playlist(edit::refresh_directory(*playlist_, result.id, *paths,
-                                                     [this] { return allocator_.allocate(); }));
+            auto next = edit::refresh_directory(*playlist_, result.id, *paths,
+                                                [this] { return allocator_.allocate(); });
+            if (automatic)
+                replace_playlist(std::move(next));
+            else
+                commit_configuration_edit(std::move(next));
         } catch (const std::exception& e) {
             discovery_errors_[result.id] = e.what();
         }
@@ -523,6 +565,8 @@ void PlaybackController::set_policy(PlaybackPolicy policy) {
         order.set_shuffle(policy.shuffle);
         order_ = std::move(order);
     }
+    if (policy_ != policy)
+        ++configuration_revision_;
     policy_ = policy;
     policy_error_.clear();
 }
@@ -733,6 +777,8 @@ void PlaybackController::handle(const Command& command) {
                 if (action.options.speed_percent == 0) {
                     policy_error_ = "Playback speed must be positive";
                 } else {
+                    if (options_ != action.options)
+                        ++configuration_revision_;
                     options_ = action.options;
                     policy_error_.clear();
                 }
@@ -741,6 +787,8 @@ void PlaybackController::handle(const Command& command) {
             } else if constexpr (std::is_same_v<T, SetLifecyclePolicy>) {
                 // Visibility changes apply to future edges. A gate change may
                 // release an already pending activation, but never starts one.
+                if (lifecycle_ != action.policy)
+                    ++configuration_revision_;
                 lifecycle_ = action.policy;
                 reevaluate_activation();
             } else if constexpr (std::is_same_v<T, SetSourceActive>) {

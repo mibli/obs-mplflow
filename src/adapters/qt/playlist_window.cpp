@@ -9,7 +9,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
+#include <QDialog>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -51,8 +53,8 @@ std::filesystem::path local_path(const QString& text) {
 
 class PlaylistWindow final : public QWidget {
   public:
-    explicit PlaylistWindow(ControllerRuntime& runtime, qt::WindowOptions options)
-        : runtime_(runtime), options_(std::move(options)) {
+    explicit PlaylistWindow(std::shared_ptr<RuntimeAccess> runtime, qt::WindowOptions options)
+        : QWidget(options.parent), runtime_(std::move(runtime)), options_(std::move(options)) {
         setWindowFlag(Qt::Dialog);
         setWindowTitle("Playlist manager");
         setAttribute(Qt::WA_QuitOnClose, false);
@@ -84,7 +86,8 @@ class PlaylistWindow final : public QWidget {
         connect(menu->addAction("Files…"), &QAction::triggered, this, [this] { add_files(); });
         connect(menu->addAction("Directory…"), &QAction::triggered, this,
                 [this] { add_directory(); });
-        connect(menu->addAction("URL…"), &QAction::triggered, this, [this] { add_url(); });
+        if (options_.allow_remote)
+            connect(menu->addAction("URL…"), &QAction::triggered, this, [this] { add_url(); });
         add->setMenu(menu);
         buttons->addWidget(add);
         remove_ = icon_action(buttons, "Remove", "list-remove", QStyle::SP_TrashIcon,
@@ -112,7 +115,7 @@ class PlaylistWindow final : public QWidget {
         limit_ = new QLineEdit(settings);
         limit_->setPlaceholderText("Unlimited (0)");
         limit_->setToolTip(
-            "Counts natural track completions only; manual skips and failures do not count.");
+            "Counts accepted track completions; manual skips and explicit failures do not count.");
         form->addRow("Completed track limit", limit_);
         visibility_ = new QComboBox(settings);
         visibility_->addItems({"Continue playback", "Pause when inactive",
@@ -140,9 +143,16 @@ class PlaylistWindow final : public QWidget {
         if (options_.export_configuration)
             action(footer, "Export configuration…", [this] { export_configuration(); });
         footer->addStretch();
-        action(footer, "OK", [this] { hide(); });
+        action(footer, "OK", [this] {
+            if (options_.embedded_transport)
+                close();
+            else
+                hide();
+        });
         layout->addLayout(footer);
         create_transport();
+        if (options_.embedded_transport)
+            layout->insertWidget(1, transport_.get());
 
         connect(tree_, &QTreeView::doubleClicked, this, [this](const QModelIndex& index) {
             if (const auto id = model_->mediaId(index))
@@ -150,7 +160,7 @@ class PlaylistWindow final : public QWidget {
         });
         connect(tree_->selectionModel(), &QItemSelectionModel::selectionChanged, this,
                 [this] { update_actions(); });
-        sync_settings(runtime_.snapshot()->state);
+        sync_settings(runtime_->snapshot()->state);
         connect(loop_, &QCheckBox::toggled, this, [this] { playback_settings(); });
         connect(shuffle_, &QCheckBox::toggled, this, [this] { playback_settings(); });
         connect(limit_, &QLineEdit::editingFinished, this, [this] { playback_settings(); });
@@ -168,10 +178,37 @@ class PlaylistWindow final : public QWidget {
         timer->start(100);
         refresh_state();
         resize(900, 650);
-        transport_->show();
+        if (!options_.embedded_transport)
+            transport_->show();
+    }
+
+  protected:
+    void closeEvent(QCloseEvent* event) override {
+        if (options_.embedded_transport && modal_depth_ != 0) {
+            // File/message dialogs run nested loops. Do not delete the manager
+            // underneath a slot that is still using it.
+            close_pending_ = true;
+            event->ignore();
+            hide();
+            for (auto* dialog : findChildren<QDialog*>())
+                dialog->reject();
+            return;
+        }
+        QWidget::closeEvent(event);
     }
 
   private:
+    struct ModalScope {
+        explicit ModalScope(PlaylistWindow& window) : window(window) {
+            ++window.modal_depth_;
+        }
+        ~ModalScope() {
+            if (--window.modal_depth_ == 0 && window.close_pending_)
+                QTimer::singleShot(0, &window, [w = &window] { w->close(); });
+        }
+        PlaylistWindow& window;
+    };
+
     static void setup_icon(QToolButton* button, const char* theme, QStyle::StandardPixmap fallback,
                            const char* label) {
         const auto icon =
@@ -214,19 +251,20 @@ class PlaylistWindow final : public QWidget {
     }
 
     void create_transport() {
-        transport_ = std::make_unique<QWidget>();
+        transport_ = std::make_unique<QWidget>(options_.embedded_transport ? this : nullptr);
         transport_->setAttribute(Qt::WA_QuitOnClose, options_.simulate_environment);
         transport_->setWindowTitle(options_.simulate_environment
                                        ? "Media Playlist Source — transport (silent simulation)"
                                        : "Media Playlist Source — transport");
         auto* layout = new QHBoxLayout(transport_.get());
         layout->addWidget(new QLabel("Media Playlist Source", transport_.get()));
-        icon_action(layout, "Playlist manager", "view-list-details", QStyle::SP_FileDialogListView,
-                    [this] {
-                        show();
-                        raise();
-                        activateWindow();
-                    });
+        if (!options_.embedded_transport)
+            icon_action(layout, "Playlist manager", "view-list-details",
+                        QStyle::SP_FileDialogListView, [this] {
+                            show();
+                            raise();
+                            activateWindow();
+                        });
         play_pause_ = icon_action(layout, "Play", "media-playback-start", QStyle::SP_MediaPlay,
                                   [this] { toggle_playback(); });
         icon_action(layout, "Previous", "media-skip-backward", QStyle::SP_MediaSkipBackward,
@@ -244,7 +282,7 @@ class PlaylistWindow final : public QWidget {
                 [this] { seek_token_ = state_ ? state_->state.token : std::nullopt; });
         connect(seek_, &QSlider::sliderReleased, this, [this] {
             // Do not seek a different track if EOF occurred during dragging.
-            const auto latest = runtime_.snapshot();
+            const auto latest = runtime_->snapshot();
             if (seek_token_ && latest->state.token == seek_token_)
                 post(
                     Seek{Milliseconds{static_cast<Milliseconds::rep>(seek_->value()) * seek_scale_},
@@ -318,7 +356,7 @@ class PlaylistWindow final : public QWidget {
                        " | Session: " + estimate_text(s.timing.session_remaining));
     }
     void toggle_playback() {
-        const auto latest = runtime_.snapshot();
+        const auto latest = runtime_->snapshot();
         const auto& s = latest->state;
         if (!s.token)
             post(Start{});
@@ -328,7 +366,7 @@ class PlaylistWindow final : public QWidget {
             post(Pause{});
     }
     void post(Command command) {
-        if (!runtime_.post(std::move(command)))
+        if (close_pending_ || !runtime_->post(std::move(command)))
             status_->setText("Controller unavailable");
     }
     void sync_settings(const ControllerSnapshot& state) {
@@ -353,8 +391,8 @@ class PlaylistWindow final : public QWidget {
         refresh_playback_->setChecked(state.refresh_policy.on_track_change);
     }
     void post_setting(Command command) {
-        if (runtime_.post(std::move(command)))
-            settings_fence_ = runtime_.post_fence();
+        if (!close_pending_ && runtime_->post(std::move(command)))
+            settings_fence_ = runtime_->post_fence();
         else
             status_->setText("Controller unavailable");
     }
@@ -370,7 +408,7 @@ class PlaylistWindow final : public QWidget {
         }
         limit_->setModified(false);
         limit_->setToolTip(
-            "Counts natural track completions only; manual skips and failures do not count.");
+            "Counts accepted track completions; manual skips and explicit failures do not count.");
         post_setting(SetPlaybackPolicy{
             {shuffle_->isChecked(), loop_->isChecked(),
              limit ? std::optional<std::size_t>{static_cast<std::size_t>(limit)} : std::nullopt}});
@@ -418,7 +456,9 @@ class PlaylistWindow final : public QWidget {
         const bool top = top_selected();
         const int row = selection().row();
         remove_->setEnabled(top);
-        configure_->setEnabled(top);
+        const auto* media = top ? std::get_if<MediaItem>(&snapshot_->entries()[row]) : nullptr;
+        configure_->setEnabled(top && (options_.allow_remote || !media ||
+                                       !std::holds_alternative<RemoteMedia>(media->location)));
         up_->setEnabled(top && row > 0);
         down_->setEnabled(top && row + 1 < model_->rowCount());
         refresh_->setEnabled(top &&
@@ -426,11 +466,18 @@ class PlaylistWindow final : public QWidget {
     }
 
     void refresh_state() {
-        auto next = runtime_.snapshot();
-        if (runtime_.failure()) {
+        if (!runtime_->connected()) {
+            status_->setText("Source removed");
+            if (options_.embedded_transport && !close_pending_)
+                close();
+            return;
+        }
+        auto next = runtime_->snapshot();
+        if (runtime_->failure()) {
             status_->setText("Controller execution failed");
             if (export_fence_) {
                 export_fence_.reset();
+                ModalScope modal(*this);
                 QMessageBox::warning(this, "Export failed",
                                      "Controller execution failed before export");
             }
@@ -503,6 +550,7 @@ class PlaylistWindow final : public QWidget {
         }
     }
     void add_files() {
+        ModalScope modal(*this);
         const auto files = QFileDialog::getOpenFileNames(this, "Add media files");
         for (const auto& file : files) {
             auto path = local_path(file);
@@ -511,8 +559,9 @@ class PlaylistWindow final : public QWidget {
         }
     }
     void add_directory() {
+        ModalScope modal(*this);
         const auto path = QFileDialog::getExistingDirectory(this, "Add directory");
-        if (path.isEmpty() || !local_path(path).is_absolute())
+        if (close_pending_ || path.isEmpty() || !local_path(path).is_absolute())
             return;
         const auto answer = QMessageBox::question(
             this, "Directory", "Include subdirectories?",
@@ -522,6 +571,7 @@ class PlaylistWindow final : public QWidget {
                 InsertDirectory{std::nullopt, local_path(path), answer == QMessageBox::Yes}});
     }
     void add_url() {
+        ModalScope modal(*this);
         bool ok = false;
         const auto url =
             QInputDialog::getText(this, "Add URL", "Media URL", QLineEdit::Normal, {}, &ok)
@@ -542,6 +592,7 @@ class PlaylistWindow final : public QWidget {
                 MoveEntry{*model_->entryId(selection()), static_cast<std::size_t>(target)}});
     }
     void configure_entry() {
+        ModalScope modal(*this);
         if (!top_selected())
             return;
         // Copy the entry before entering a nested dialog event loop.
@@ -549,7 +600,7 @@ class PlaylistWindow final : public QWidget {
         if (const auto* directory = std::get_if<DirectoryEntry>(&entry)) {
             const auto path = QFileDialog::getExistingDirectory(this, "Change directory",
                                                                 path_text(directory->path));
-            if (path.isEmpty() || !local_path(path).is_absolute())
+            if (close_pending_ || path.isEmpty() || !local_path(path).is_absolute())
                 return;
             const auto answer =
                 QMessageBox::question(this, "Directory", "Include subdirectories?",
@@ -565,7 +616,7 @@ class PlaylistWindow final : public QWidget {
                     QFileDialog::getOpenFileName(this, "Change media file", path_text(local->path));
                 if (!path.isEmpty() && local_path(path).is_absolute())
                     post(EditCommand{ConfigureMedia{media.id, LocalFile{local_path(path)}}});
-            } else {
+            } else if (options_.allow_remote) {
                 bool ok = false;
                 const auto url =
                     QInputDialog::getText(
@@ -595,15 +646,16 @@ class PlaylistWindow final : public QWidget {
             post(Next{});
     }
     void export_configuration() {
+        ModalScope modal(*this);
         const auto path = QFileDialog::getSaveFileName(this, "Export published configuration", {},
                                                        "JSON (*.json)");
-        if (path.isEmpty())
+        if (close_pending_ || path.isEmpty())
             return;
         if (export_fence_) {
             QMessageBox::information(this, "Export pending", "A previous export is still pending.");
             return;
         }
-        export_fence_ = runtime_.post_fence();
+        export_fence_ = runtime_->post_fence();
         if (!export_fence_) {
             QMessageBox::warning(this, "Export failed", "Controller unavailable");
             return;
@@ -611,6 +663,7 @@ class PlaylistWindow final : public QWidget {
         export_path_ = path;
     }
     void write_configuration(const QString& path, PublishedState published) {
+        ModalScope modal(*this);
         try {
             options_.export_configuration(path, std::move(published));
         } catch (const std::exception& e) {
@@ -619,7 +672,9 @@ class PlaylistWindow final : public QWidget {
     }
     QString export_path_;
     std::optional<std::uint64_t> export_fence_;
-    ControllerRuntime& runtime_;
+    std::shared_ptr<RuntimeAccess> runtime_;
+    int modal_depth_ = 0;
+    bool close_pending_ = false;
     qt::WindowOptions options_;
     PublishedState state_;
     std::optional<std::uint64_t> settings_fence_;
@@ -654,8 +709,15 @@ class PlaylistWindow final : public QWidget {
 } // namespace
 
 namespace playlist::qt {
+std::unique_ptr<QWidget> make_playlist_window(std::shared_ptr<playback::RuntimeAccess> access,
+                                              WindowOptions options) {
+    if (!access || !access->connected())
+        throw std::invalid_argument("Playlist editor requires a connected runtime");
+    return std::make_unique<PlaylistWindow>(std::move(access), std::move(options));
+}
 std::unique_ptr<QWidget> make_playlist_window(playback::ControllerRuntime& runtime,
                                               WindowOptions options) {
-    return std::make_unique<PlaylistWindow>(runtime, std::move(options));
+    return make_playlist_window(std::make_shared<playback::RuntimeAccess>(runtime),
+                                std::move(options));
 }
 } // namespace playlist::qt
