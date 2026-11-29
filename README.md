@@ -1,18 +1,20 @@
-# Playlist source — v25 Qt editor in OBS
+# Playlist source — v26 integration refinement
 
 A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin implementation code is copied into this tree. The preview uses a silent simulated player; an experimental optional OBS Media Source adapter exists since v22, and v24 adds a loadable source target with native controls and parent output routing. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
 
-## v25 — live Qt playlist manager
+## v26 — live Qt playlist manager and integration refinements
 
 Add **Playlist Source (experimental)** to a scene, then open **Tools > Edit playlist >
 <source name>**. The existing Qt manager edits the live source, not a second preview
 runtime. Transport and seek are embedded; no separate video preview. Native media
-controls remain. No standard OBS properties form is registered. Separate sources
-have independent editors; reopening one raises its existing window. Closing the
-editor does not stop playback.
+controls remain. Separate sources have independent editors; reopening one raises
+its existing window. Closing the editor does not stop playback.
 
-Build using matching OBS 32.2.2 libobs and obs-frontend-api development packages,
-the same Qt 6 installation as OBS, Boost headers and optionally FFmpeg:
+Build using the libobs and obs-frontend-api development packages from the installed
+OBS build, the same Qt 6 installation as OBS, Boost headers and optionally FFmpeg.
+CMake no longer pins either OBS package to an exact version (including for Arch/AUR
+builds). The API audit and user host tests used 32.2.2; accepting other SDK versions
+at configure time is not a claim that every version builds or behaves identically.
 
 ```sh
 cmake -S . -B build-obs \
@@ -24,29 +26,75 @@ ctest --test-dir build-obs --output-on-failure
 ```
 
 Set `BUILD_METADATA_PROVIDER=OFF` if the optional FFmpeg SDK is unavailable.
-Acceptance mode is recommended following the v24 host report; strict default
-unchanged. Quit OBS and replace the old module using the installation instructions
-below. Back up the scene collection before testing migration.
+Acceptance mode is recommended following the live tests; the strict default
+remains unchanged. Quit OBS and replace the old module using the installation
+instructions below. Back up the experimental scene collection before changing it.
 
-`playlist_state` is the authoritative JSON string in source settings. Read at
-creation and written from an acknowledged runtime snapshot on OBS save. No native
-properties or live `obs_source_update` replacement is registered. Absent/empty JSON
-migrates v24 file list/policies; nonempty JSON wins over obsolete fields. Malformed
-JSON fails creation rather than silently losing data. Successful save unsets legacy
-fields. Headless builds support JSON creation/native transport but no editor.
-This is not yet a live external configuration API. Committed user edits request
-an OBS save via a coalescing frontend timer; pending edits/scans are not synchronously
-flushed on shutdown. Verify persistence after acknowledged edits.
+`playlist_state` is the authoritative JSON string in source settings. It is read at
+creation and written from an acknowledged runtime snapshot on OBS save. A missing
+or empty value creates an empty playlist; malformed nonempty JSON rejects creation.
+The v24 native-field migration and deletion logic has been removed. Other source
+settings are neither interpreted nor removed by the playlist codec. Existing valid
+v25 JSON checkpoints remain compatible. If experimenting with an older source
+that has only native settings, recreate/reconfigure it manually. No native
+properties form or live `obs_source_update` replacement is registered. Headless
+builds support JSON creation and native transport but no editor. Committed user
+edits request an OBS save through a coalescing frontend timer; pending edits/scans
+are not synchronously flushed on shutdown.
 
-Smoke test: open two editors, edit local files/directories, shuffle, metadata,
-settings and transport; close/reopen without resetting playback; remove sources
-(including with a file picker open), change collections, exit with editors open.
-Restart OBS and verify identities, order, recursion and policies. Test streaming
-gate on a safe test stream. URL creation hidden (OBS backend rejects remote input).
-The v24 host test passed registration, playback, mixer, video, transport, completion
-limit, independence, scene switches and shutdown (0 reported leaks). MP3 seek can
-terminate playback and mixer visibility can lag; unchanged. No v25 host/Qt build
-verified in development container.
+Runtime access now uses `std::weak_ptr<ControllerRuntime>` and retains the last
+observed immutable publication. The source remains the sole persistent strong
+owner. Explicit detachment still synchronizes short leases before host resource
+teardown. Standalone preview owns its own runtime similarly. The controller's
+precise timing estimates and seek bar remain millisecond-based; the three clock
+labels use a common whole wall-second sample derived from the same publication.
+At non-100% speed elapsed media seconds and remaining wall seconds naturally
+advance at different rates. Clock rounding is presentation only, never EOF.
+
+The native toolbar's first-play issue has a concrete upstream explanation: OBS
+32.2.2 `MediaControls::on_playPauseButton_clicked` does not handle `NONE` despite
+showing a restart icon for it. v26 exposes controller idle as restartable `STOPPED`
+at the host boundary. The parent video tick also emits `media_started` once per
+observed playing token, including editor/automatic starts. It does not emit a
+completion signal or pretend that requests are acknowledged. Very short starts
+may be missed between snapshots; complete native toolbar state/event integration
+remains a separate task. The Properties button stays unavailable: no supported
+source-specific replacement for OBS's Properties action was found. Keep the Tools
+menu rather than rely on private Qt widget names/event filters or a stub preview.
+
+Speed values outside 1–200% fail at load in the OBS adapter (including 400%). This
+is deliberate, not decoder corruption: OBS Media Source supports 1–200% and
+otherwise substitutes 100%; our adapter refuses silent fallback so timing remains
+honest. The shared editor still permits positive values for other backends and
+failure-recovery testing. Reset speed to a supported value before normal playback.
+
+**v25 real host verification (user):** module and Tools menu, v24 checkpoint restore,
+Qt manager without video preview, file/directory editing, metadata, shuffle/history,
+embedded/native controls, close/reopen, independent editors, removal with editor
+open, collection switching, restart/off-scene persistence, and exit with editors
+open passed. No apparent leaks. Source removal while a modal file picker is open was
+not verified (the OBS source UI is blocked by the modal dialog). v24 previously
+reported zero OBS memory leaks, consecutive MP3s, video, mixer/mute/volume and accepted
+completion limits. Mixer visibility lags; MP3 seeking sometimes ends a track.
+
+**Deferred policy refinement:** changing to pause-when-inactive while already
+inactive and playing does not immediately pause; current lifecycle contract applies
+visibility changes to future activation edges. User also observed that selecting
+first-item restart behavior from another scene can take two scene switches to take
+effect; investigate activation/selection ordering later. Neither policy changes in
+v26. Keep source removal while modal/streaming gate, accurate A/V sync, buffered audio
+tail, filters, and full native transport notifications in the verification backlog.
+
+For v26, retest fresh source (before any restart), playback started from Qt and native
+controls, synchronized clocks at normal and altered speeds, save/restart, editor
+close/removal/collection changes and OBS shutdown. Check builds against your installed
+OBS SDK and Qt. See PROJECT_CONTEXT.txt and OBS_BACKEND.md for contracts and limitations.
+
+## v25 — historical frontend integration
+
+v25 introduced optional `BUILD_OBS_QT_EDITOR`, the live Qt editor/Tools menu,
+detachable runtime access, frontend streaming facts and coalesced JSON saves. Its
+experimental v24 native migration and exact OBS dependency pin are superseded by v26.
 
 ## v24 — first real OBS smoke-test build
 
@@ -747,7 +795,7 @@ See PROJECT_CONTEXT.txt and NEXT_PROMPT.txt for the self-contained handoff.
 
 ## v22 — experimental isolated OBS Player adapter
 
-Optional `BUILD_OBS_PLAYER` target pins libobs 32.2.2, with one private Media Source
+Historical v22 `BUILD_OBS_PLAYER` target pinned libobs 32.2.2 (removed in v26), with one private Media Source
 per playback token, video-tick command dispatch and observed status/transport.
 The controller and preview are unchanged. Nine deterministic adapter contract cases
 compile the production implementation against a test-only API double.

@@ -351,9 +351,12 @@ class PlaylistWindow final : public QWidget {
             seek_->setValue(static_cast<int>(
                 std::min(s.timing.elapsed.value_or(0ms).count(), duration) / seek_scale_));
         }
-        time_->setText(clock_text(s.timing.elapsed) + " / -" +
-                       estimate_text(s.timing.track_remaining) +
-                       " | Session: " + estimate_text(s.timing.session_remaining));
+        // The precise snapshot drives the seek bar. All labels use its separate
+        // common-phase display sample, including after seeks or policy changes.
+        const auto& display = s.timing.display;
+        time_->setText(clock_text(display.elapsed) + " / -" +
+                       estimate_text(display.track_remaining) +
+                       " | Session: " + estimate_text(display.session_remaining));
     }
     void toggle_playback() {
         const auto latest = runtime_->snapshot();
@@ -715,8 +718,9 @@ std::unique_ptr<QWidget> make_playlist_window(std::shared_ptr<playback::RuntimeA
         throw std::invalid_argument("Playlist editor requires a connected runtime");
     return std::make_unique<PlaylistWindow>(std::move(access), std::move(options));
 }
-std::unique_ptr<QWidget> make_playlist_window(playback::ControllerRuntime& runtime,
-                                              WindowOptions options) {
+std::unique_ptr<QWidget>
+make_playlist_window(const std::shared_ptr<playback::ControllerRuntime>& runtime,
+                     WindowOptions options) {
     return make_playlist_window(std::make_shared<playback::RuntimeAccess>(runtime),
                                 std::move(options));
 }

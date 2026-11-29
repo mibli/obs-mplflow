@@ -61,6 +61,8 @@ struct Fixture {
 };
 
 void committed_configuration_revisions() {
+    // Contract: Each changed persistent policy or committed edit advances the
+    // configuration revision; rejected edits, metadata and transport never do.
     Fixture f;
     auto revision = [&] { return f.controller.snapshot().configuration_revision; };
     check(revision() == 0, "Initial configuration is clean");
@@ -858,6 +860,8 @@ void timing_seek_and_edits() {
 }
 
 void timing_live_limit_and_stale_seek() {
+    // Contract: Live limits change the planned suffix immediately; stale
+    // old-token position notifications cannot affect the current track or estimates.
     Fixture f;
     Metadata b;
     b.duration = 20s;

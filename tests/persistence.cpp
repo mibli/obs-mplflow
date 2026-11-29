@@ -182,6 +182,8 @@ void refreshed_checkpoint() {
     }
 }
 void validation() {
+    // Contract: Configuration validation rejects impossible identity, checkpoint,
+    // policy and locator values without performing filesystem I/O.
     auto cfg = example();
     validate(cfg);
     auto bad = cfg;
@@ -211,6 +213,8 @@ void validation() {
 }
 #ifdef PLAYLIST_HAVE_JSON
 void roundtrip() {
+    // Contract: JSON round trips stable identities, Unicode paths, policies and
+    // directory caches, but excludes runtime metadata and preserves null options.
     auto cfg = example();
     cfg.identity_high_water_mark = std::numeric_limits<ItemId>::max();
     const auto text = json::serialize(cfg);
@@ -236,6 +240,8 @@ void roundtrip() {
           "Empty state and null options roundtrip");
 }
 void malformed() {
+    // Contract: Reject malformed, unsupported-schema or invalid configurations
+    // instead of interpreting them as a valid empty or partially restored playlist.
     const auto text = json::serialize(example());
     for (const auto* bad : {"", "{}", "null", "[]", "{bad"})
         rejects([&] { (void)json::deserialize(bad); });

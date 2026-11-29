@@ -2,53 +2,63 @@
 
 #include "application/playback/controller_runtime.hpp"
 
+#include <stdexcept>
+
 namespace playlist::playback {
 
 // A detachable, non-owning capability for an editor that may outlive its source.
-// The owner must detach before destroying the runtime. No call holds the gate
-// across I/O, UI callbacks, or a wait for a future publication.
+// A weak reference prevents dangling access even if the owner expires. Explicit
+// detach also quiesces short strong leases before the source tears down dependent
+// host resources. Never hold the gate across I/O, UI callbacks, or a future wait.
 class RuntimeAccess final {
   public:
-    explicit RuntimeAccess(ControllerRuntime& runtime) : runtime_(&runtime) {
+    explicit RuntimeAccess(const std::shared_ptr<ControllerRuntime>& runtime) : runtime_(runtime) {
+        if (!runtime)
+            throw std::invalid_argument("Runtime access requires a runtime");
+        last_ = runtime->snapshot();
     }
 
     void detach() {
         std::lock_guard lock(mutex_);
-        if (runtime_) {
-            last_ = runtime_->snapshot();
-            runtime_ = nullptr;
-        }
+        if (const auto runtime = runtime_.lock())
+            last_ = runtime->snapshot();
+        runtime_.reset();
     }
 
     [[nodiscard]] bool connected() const {
         std::lock_guard lock(mutex_);
-        return runtime_ != nullptr;
+        return !runtime_.expired();
     }
 
     [[nodiscard]] PublishedState snapshot() const {
         std::lock_guard lock(mutex_);
-        return runtime_ ? runtime_->snapshot() : last_;
+        if (const auto runtime = runtime_.lock())
+            last_ = runtime->snapshot();
+        return last_;
     }
 
     [[nodiscard]] bool post(Command command) {
         std::lock_guard lock(mutex_);
-        return runtime_ && runtime_->post(std::move(command));
+        const auto runtime = runtime_.lock();
+        return runtime && runtime->post(std::move(command));
     }
 
     [[nodiscard]] std::optional<std::uint64_t> post_fence() {
         std::lock_guard lock(mutex_);
-        return runtime_ ? runtime_->post_fence() : std::nullopt;
+        const auto runtime = runtime_.lock();
+        return runtime ? runtime->post_fence() : std::nullopt;
     }
 
     [[nodiscard]] std::exception_ptr failure() const {
         std::lock_guard lock(mutex_);
-        return runtime_ ? runtime_->failure() : std::exception_ptr{};
+        const auto runtime = runtime_.lock();
+        return runtime ? runtime->failure() : std::exception_ptr{};
     }
 
   private:
     mutable std::mutex mutex_;
-    ControllerRuntime* runtime_;
-    PublishedState last_;
+    std::weak_ptr<ControllerRuntime> runtime_;
+    mutable PublishedState last_;
 };
 
 } // namespace playlist::playback

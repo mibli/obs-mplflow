@@ -10,12 +10,7 @@
 
 struct obs_data {
     fake_obs::Settings values;
-    std::vector<std::string> files;
 };
-struct obs_data_array {
-    std::vector<std::string> files;
-};
-struct obs_properties {};
 struct signal_handler {
     signal_callback_t callback = nullptr;
     void* data = nullptr;
@@ -50,9 +45,6 @@ video_output video_context;
 } // namespace
 
 namespace fake_obs {
-void set_files(obs_data_t* data, std::vector<std::string> files) {
-    data->files = std::move(files);
-}
 const obs_source_info& registered_source() {
     return registered;
 }
@@ -242,6 +234,9 @@ int64_t obs_source_media_get_duration(obs_source_t* source) {
 void obs_source_media_play_pause(obs_source_t* source, bool pause) {
     source->view.pause_requests.push_back(pause);
 }
+void obs_source_media_started(obs_source_t* source) {
+    ++source->view.media_started_signals;
+}
 void obs_source_media_stop(obs_source_t* source) {
     ++source->view.stop_requests;
 }
@@ -284,20 +279,6 @@ void obs_source_output_audio(obs_source_t* source, const obs_source_audio* audio
     output_ready.notify_all();
 }
 
-obs_data_array_t* obs_data_get_array(obs_data_t* data, const char*) {
-    return new obs_data_array{data->files};
-}
-void obs_data_array_release(obs_data_array_t* array) {
-    delete array;
-}
-size_t obs_data_array_count(obs_data_array_t* array) {
-    return array->files.size();
-}
-obs_data_t* obs_data_array_item(obs_data_array_t* array, size_t i) {
-    auto* data = obs_data_create();
-    obs_data_set_string(data, "value", array->files.at(i).c_str());
-    return data;
-}
 const char* obs_data_get_string(obs_data_t* data, const char* key) {
     const auto it = data->values.find(key);
     if (it != data->values.end())
@@ -305,51 +286,11 @@ const char* obs_data_get_string(obs_data_t* data, const char* key) {
             return value->c_str();
     return "";
 }
-long long obs_data_get_int(obs_data_t* data, const char* key) {
-    const auto it = data->values.find(key);
-    if (it != data->values.end())
-        if (const auto* value = std::get_if<long long>(&it->second))
-            return *value;
-    return 0;
-}
-bool obs_data_get_bool(obs_data_t* data, const char* key) {
-    const auto it = data->values.find(key);
-    if (it != data->values.end())
-        if (const auto* value = std::get_if<bool>(&it->second))
-            return *value;
-    return false;
-}
 void obs_data_set_default_string(obs_data_t* data, const char* key, const char* value) {
     data->values.try_emplace(key, std::string(value));
 }
-void obs_data_unset_user_value(obs_data_t* data, const char* key) {
-    data->values.erase(key);
-    if (std::string(key) == "files")
-        data->files.clear();
-}
 void* obs_source_get_type_data(obs_source_t*) {
     return registered.type_data;
-}
-void obs_data_set_default_bool(obs_data_t* data, const char* key, bool value) {
-    data->values.try_emplace(key, value);
-}
-void obs_data_set_default_int(obs_data_t* data, const char* key, long long value) {
-    data->values.try_emplace(key, value);
-}
-obs_properties_t* obs_properties_create() {
-    return new obs_properties;
-}
-void obs_properties_destroy(obs_properties_t* props) {
-    delete props;
-}
-void obs_properties_set_flags(obs_properties_t*, uint32_t) {
-}
-void obs_properties_add_editable_list(obs_properties_t*, const char*, const char*, int, const char*,
-                                      const char*) {
-}
-void obs_properties_add_bool(obs_properties_t*, const char*, const char*) {
-}
-void obs_properties_add_int(obs_properties_t*, const char*, const char*, int, int, int) {
 }
 void obs_register_source(const obs_source_info* info) {
     if (registered.free_type_data)

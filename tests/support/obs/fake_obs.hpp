@@ -32,13 +32,13 @@ struct Source {
     std::vector<bool> pause_requests;
     std::vector<int64_t> seeks;
     int stop_requests = 0;
+    int media_started_signals = 0;
     int releases = 0;
     bool subscribed_before_update = false;
     bool disconnected_before_release = false;
 };
 
 void reset();
-void set_files(obs_data_t*, std::vector<std::string>);
 const obs_source_info& registered_source();
 bool wait_for_audio(size_t index, size_t count);
 void tick();

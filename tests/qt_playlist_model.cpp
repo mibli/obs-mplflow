@@ -20,6 +20,9 @@ void check(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 void model_contract() {
+    // Contract: Tree identity, parent/child relations and numbering follow
+    // the controller; metadata and policy changes preserve indexes while topology
+    // edits reset them, and discovery errors remain visible.
     PlaybackController controller(
         std::make_shared<const Playlist>(std::vector<Entry>{
             MediaItem{1, LocalFile{"/music/a.mp3"}, {}},
@@ -78,14 +81,15 @@ void model_contract() {
     check(model.data(model.indexForId(2), Qt::ToolTipRole).toString().contains("scan failed"),
           "Discovery error exposed");
 }
-// Host mode embeds transport in the same widget and survives a detached runtime.
+// Contract: Host mode embeds transport in the same widget and closes on detach
+// without retaining the source runtime.
 void host_window_contract() {
     auto controller =
         std::make_unique<PlaybackController>(std::make_shared<const Playlist>(std::vector<Entry>{
                                                  MediaItem{1, LocalFile{"/music/a.mp3"}, {}}}),
                                              std::make_unique<MockPlayer>());
-    auto runtime = std::make_unique<ControllerRuntime>(std::move(controller));
-    const auto access = std::make_shared<RuntimeAccess>(*runtime);
+    auto runtime = std::make_shared<ControllerRuntime>(std::move(controller));
+    const auto access = std::make_shared<RuntimeAccess>(runtime);
     QWidget parent;
     qt::WindowOptions options;
     options.embedded_transport = true;

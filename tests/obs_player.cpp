@@ -265,6 +265,8 @@ void terminal_before_output_and_explicit_failures() {
 }
 
 void bounded_opening_timeout() {
+    // Contract: An optimistic PLAYING state without output is not readiness;
+    // the injected clock produces one bounded attempt-scoped opening failure.
     Fixture f;
     f.load(1);
     fake_obs::source(0).state = OBS_MEDIA_STATE_PLAYING;
@@ -315,17 +317,22 @@ void unsupported_and_invalid_loads() {
     f.failed(1);
     f.load(2, {false, false, 201});
     f.failed(2);
-    f.player.load({3, LocalFile{"relative.mp3"}, {}});
-    fake_obs::tick();
+    f.load(3, {false, false, 400});
     f.failed(3);
-    fake_obs::set_module_available(false);
-    f.load(4);
+    check(std::get<PlaybackFailed>(f.events.back().data).message.find("1 to 200") !=
+              std::string::npos,
+          "Unsupported 400 percent is an explicit backend diagnostic");
+    f.player.load({4, LocalFile{"relative.mp3"}, {}});
+    fake_obs::tick();
     f.failed(4);
+    fake_obs::set_module_available(false);
+    f.load(5);
+    f.failed(5);
     check(fake_obs::source_count() == 0, "Reject invalid requests before source allocation");
     fake_obs::set_module_available(true);
     fake_obs::set_invalid_creation(true);
-    f.load(5);
-    f.failed(5);
+    f.load(6);
+    f.failed(6);
     check(fake_obs::source(0).releases == 1 && fake_obs::live_settings() == 0,
           "Invalid nonnull source and its settings are released");
 }
@@ -490,6 +497,8 @@ void detach_quiesces_sink() {
 }
 
 void requires_host_context() {
+    // Contract: Construction without initialized OBS is rejected before any
+    // global tick callback can be installed.
     fake_obs::set_initialized(false);
     bool rejected = false;
     try {

@@ -86,6 +86,7 @@ int64_t obs_source_media_get_time(obs_source_t* source);
 int64_t obs_source_media_get_duration(obs_source_t* source);
 void obs_source_media_play_pause(obs_source_t* source, bool pause);
 void obs_source_media_stop(obs_source_t* source);
+void obs_source_media_started(obs_source_t* source);
 void obs_source_media_set_time(obs_source_t* source, int64_t position);
 void blog(int level, const char* format, ...);
 
@@ -102,35 +103,15 @@ gs_color_space obs_source_get_color_space(obs_source_t* source, size_t count,
                                           const gs_color_space* preferred);
 void obs_source_output_audio(obs_source_t* source, const obs_source_audio* audio);
 
-struct obs_data_array;
-using obs_data_array_t = obs_data_array;
 struct obs_properties;
 using obs_properties_t = obs_properties;
 struct gs_effect;
 using gs_effect_t = gs_effect;
-obs_data_array_t* obs_data_get_array(obs_data_t*, const char*);
-void obs_data_array_release(obs_data_array_t*);
-size_t obs_data_array_count(obs_data_array_t*);
-obs_data_t* obs_data_array_item(obs_data_array_t*, size_t);
 const char* obs_data_get_string(obs_data_t*, const char*);
-long long obs_data_get_int(obs_data_t*, const char*);
-bool obs_data_get_bool(obs_data_t*, const char*);
 void obs_data_set_default_string(obs_data_t*, const char*, const char*);
-void obs_data_unset_user_value(obs_data_t*, const char*);
 void* obs_source_get_type_data(obs_source_t*);
-void obs_data_set_default_bool(obs_data_t*, const char*, bool);
-void obs_data_set_default_int(obs_data_t*, const char*, long long);
 constexpr uint32_t OBS_SOURCE_VIDEO = 1, OBS_SOURCE_AUDIO = 2, OBS_SOURCE_CUSTOM_DRAW = 8;
 constexpr int OBS_SOURCE_TYPE_INPUT = 0, OBS_ICON_TYPE_MEDIA = 1;
-constexpr uint32_t OBS_PROPERTIES_DEFER_UPDATE = 1;
-constexpr int OBS_EDITABLE_LIST_TYPE_FILES = 1;
-obs_properties_t* obs_properties_create();
-void obs_properties_destroy(obs_properties_t*);
-void obs_properties_set_flags(obs_properties_t*, uint32_t);
-void obs_properties_add_editable_list(obs_properties_t*, const char*, const char*, int, const char*,
-                                      const char*);
-void obs_properties_add_bool(obs_properties_t*, const char*, const char*);
-void obs_properties_add_int(obs_properties_t*, const char*, const char*, int, int, int);
 struct obs_source_info {
     const char* id;
     int type;

@@ -35,6 +35,7 @@ PlaybackTiming calculate_timing(const TimingInput& input) {
     PlaybackTiming result;
     if (input.completed) {
         result.session_remaining = wall_time(0, input.speed_percent);
+        result.display.session_remaining = result.session_remaining;
         return result;
     }
     if (!input.active)
@@ -50,15 +51,31 @@ PlaybackTiming calculate_timing(const TimingInput& input) {
         if (result.duration)
             *result.elapsed = std::min(*result.elapsed, *result.duration);
     }
+    if (result.elapsed) {
+        // One wall second corresponds to speed * 10 media milliseconds. Sample
+        // all display clocks at that boundary, not three independent floors of
+        // subsecond values. Keep a reached duration exact; this is not EOF.
+        const auto period = Milliseconds{static_cast<Milliseconds::rep>(input.speed_percent) * 10};
+        result.display.elapsed = result.duration == result.elapsed
+                                     ? result.elapsed
+                                     : std::optional{*result.elapsed - *result.elapsed % period};
+    }
     result.track_remaining = unknown();
     result.session_remaining = unknown();
     if (input.loop && !input.remaining_completions && !input.cycle.empty()) {
         result.session_remaining = {EstimateKind::unbounded, std::nullopt};
     }
+    result.display.track_remaining = result.track_remaining;
+    result.display.session_remaining = result.session_remaining;
     if (!result.duration || !result.elapsed)
         return result;
     long double total = (*result.duration - *result.elapsed).count();
     result.track_remaining = wall_time(total, input.speed_percent);
+    const long double display_total = (*result.duration - *result.display.elapsed).count();
+    result.display.track_remaining = wall_time(display_total, input.speed_percent);
+    // Do not turn a representable precise estimate into Unknown solely for display.
+    if (result.display.track_remaining.kind != result.track_remaining.kind)
+        result.display.track_remaining = result.track_remaining;
     if (result.session_remaining.kind == EstimateKind::unbounded)
         return result;
     // A reduced limit is evaluated at the next EOF, so current always counts.
@@ -94,9 +111,13 @@ PlaybackTiming calculate_timing(const TimingInput& input) {
             total += *prefix;
         }
     }
-    result.session_remaining = wall_time(
-        current_wall + total * 100.0L / input.future_speed_percent.value_or(input.speed_percent),
-        100);
+    const auto future_wall =
+        total * 100.0L / input.future_speed_percent.value_or(input.speed_percent);
+    result.session_remaining = wall_time(current_wall + future_wall, 100);
+    result.display.session_remaining =
+        wall_time(display_total * 100.0L / input.speed_percent + future_wall, 100);
+    if (result.display.session_remaining.kind != result.session_remaining.kind)
+        result.display.session_remaining = result.session_remaining;
     return result;
 }
 } // namespace playlist::playback

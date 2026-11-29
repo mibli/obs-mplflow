@@ -17,9 +17,10 @@ struct WindowOptions {
     std::function<void(const QString&, playback::PublishedState)> export_configuration;
 };
 // GUI-thread only. Host access is non-owning and can detach before the manager
-// closes. The preview overload retains its original caller-lifetime contract.
+// closes. The preview also keeps its own strong runtime owner.
 [[nodiscard]] std::unique_ptr<QWidget>
 make_playlist_window(std::shared_ptr<playback::RuntimeAccess> access, WindowOptions options = {});
-[[nodiscard]] std::unique_ptr<QWidget> make_playlist_window(playback::ControllerRuntime& runtime,
-                                                            WindowOptions options = {});
+[[nodiscard]] std::unique_ptr<QWidget>
+make_playlist_window(const std::shared_ptr<playback::ControllerRuntime>& runtime,
+                     WindowOptions options = {});
 } // namespace playlist::qt

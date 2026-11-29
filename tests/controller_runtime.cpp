@@ -195,22 +195,49 @@ void execution_failure() {
     check(stopped, "Backend stopped before runtime destruction returns");
 }
 void detachable_editor_access() {
-    auto runtime = std::make_unique<ControllerRuntime>(make_controller());
-    auto access = std::make_shared<RuntimeAccess>(*runtime);
+    // Contract: Explicit detachment rejects all new editor commands and fences,
+    // preserves the final immutable publication, and does not retain the runtime.
+    auto runtime = std::make_shared<ControllerRuntime>(make_controller());
+    auto access = std::make_shared<RuntimeAccess>(runtime);
     check(access->connected(), "Editor capability initially connected");
     check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}}),
           "Editor posts to the existing runtime");
     const auto fence = access->post_fence();
     check(fence.has_value(), "Editor fence accepted");
     auto published = await(*runtime, [&](const auto& s) { return s.completed_fence >= *fence; });
+    const std::weak_ptr<ControllerRuntime> observer = runtime;
     access->detach();
+    check(!access->connected() && !observer.expired(), "Detach works before owner destruction");
     runtime.reset();
+    check(observer.expired(), "Editor access does not retain the owner");
     check(!access->connected() && !access->post(Start{}) && !access->post_fence(),
           "Detached editor rejects commands and fences after destruction");
     check(access->snapshot() == published, "Detached editor retains immutable last publication");
     access->detach();
 }
+
+void expired_editor_access() {
+    // Contract: expiration is safe even without explicit detachment; a surviving
+    // access handle cannot resurrect a runtime and returns its last observed state.
+    auto runtime = std::make_shared<ControllerRuntime>(make_controller());
+    auto access = std::make_shared<RuntimeAccess>(runtime);
+    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/expired.mp3"}}}),
+          "Edit accepted before owner expiration");
+    const auto published = await(*runtime, [](const auto& s) { return s.playlist->size() == 1; });
+    check(access->snapshot() == published, "Access caches an observed publication");
+    const std::weak_ptr<ControllerRuntime> observer = runtime;
+    runtime.reset();
+    check(observer.expired() && !access->connected(), "Weak access expires with its owner");
+    check(!access->post(Start{}) && !access->post_fence() && !access->failure(),
+          "Expired access safely rejects commands and queries");
+    check(access->snapshot() == published, "Expired access retains the last observed publication");
+    access->detach();
+    check(access->snapshot() == published, "Detach after expiration is idempotent");
+}
+
 void fence_acknowledges_prior_commands() {
+    // Contract: A runtime-owned fence acknowledges earlier commands in order,
+    // without letting callers forge fence IDs or implying that pending I/O is done.
     ControllerRuntime runtime(make_controller());
     check(runtime.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}}),
           "Edit accepted");
@@ -233,7 +260,8 @@ int main() {
         execution_failure();
         fence_acknowledges_prior_commands();
         detachable_editor_access();
-        std::cout << "Seven runtime contracts passed\n";
+        expired_editor_access();
+        std::cout << "Eight runtime contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -56,6 +56,8 @@ void timing_policy_and_speed() {
 }
 
 void timing_clamps_and_cycles() {
+    // Contract: Clamp invalid/overshooting media positions without inferring EOF;
+    // preserve known versus unknown estimates and predictable equal-length cycles.
     using D = std::optional<Milliseconds>;
     const std::vector<D> cycle{10s, 10s};
     TimingInput input{true, false, {PlayerState::playing, 12s, 10s, true}, {}, 150, {}, cycle, true,
@@ -81,6 +83,75 @@ void timing_clamps_and_cycles() {
     check(calculate_timing(input).session_remaining.kind == EstimateKind::unavailable,
           "No session is unavailable");
 }
+
+void aligned_display_sample() {
+    // Contract: the three display clocks share a media position corresponding
+    // to the same whole wall-second boundary. Fractional durations and suffixes
+    // cannot cause them to tick independently. Exact timing remains unchanged.
+    using D = std::optional<Milliseconds>;
+    const std::vector<D> suffix{17250ms};
+    TimingInput input{
+        true,  false, {PlayerState::playing, 1234ms, 10550ms, true}, {}, 100, suffix, {}, false,
+        false, 2};
+    auto t = calculate_timing(input);
+    check(t.elapsed == 1234ms && t.track_remaining.value == 9316ms &&
+              t.session_remaining.value == 26566ms,
+          "Exact timing retains milliseconds");
+    check(t.display.elapsed == 1s && t.display.track_remaining.value == 9550ms &&
+              t.display.session_remaining.value == 26800ms,
+          "All display clocks use the same second boundary");
+    input.status.position = 1987ms;
+    auto same = calculate_timing(input);
+    check(same.display.elapsed == t.display.elapsed &&
+              same.display.track_remaining.value == t.display.track_remaining.value &&
+              same.display.session_remaining.value == t.display.session_remaining.value &&
+              same.elapsed == 1987ms,
+          "No independent display tick within the same wall second");
+    input.status.position = 2s;
+    t = calculate_timing(input);
+    check(t.display.elapsed == 2s && t.display.track_remaining.value == 8550ms &&
+              t.display.session_remaining.value == 25800ms,
+          "All display clocks advance together at the next boundary");
+
+    // Current and future speed can differ; both remaining estimates are wall time.
+    input.speed_percent = 150;
+    input.future_speed_percent = 200;
+    input.status.position = 2999ms;
+    t = calculate_timing(input);
+    check(t.display.elapsed == 1500ms && t.display.track_remaining.value == 6034ms &&
+              t.display.session_remaining.value == 14659ms,
+          "Fractional speed uses the current attempt's wall-second phase");
+    input.status.position = 3s;
+    t = calculate_timing(input);
+    check(t.display.elapsed == 3s && t.display.track_remaining.value == 5034ms &&
+              t.display.session_remaining.value == 13659ms,
+          "Both countdowns decrease by one wall second at 150 percent");
+    input.status.position = 17ms;
+    input.speed_percent = 1;
+    t = calculate_timing(input);
+    check(t.display.elapsed == 10ms && t.display.track_remaining.value == 1054000ms &&
+              *t.display.track_remaining.value - *t.track_remaining.value == 700ms,
+          "Very slow playback alignment delays estimates by less than one wall second");
+
+    input.speed_percent = 100;
+    input.status.position = 10550ms;
+    t = calculate_timing(input);
+    check(t.display.elapsed == 10550ms && t.display.track_remaining.value == 0ms,
+          "Reached estimated duration displays the exact endpoint, not EOF");
+    input.status.duration.reset();
+    t = calculate_timing(input);
+    check(t.display.track_remaining.kind == EstimateKind::unknown &&
+              t.display.session_remaining.kind == EstimateKind::unknown,
+          "Unknown duration stays unknown");
+    input.loop = true;
+    input.cycle = suffix;
+    input.remaining_completions.reset();
+    check(calculate_timing(input).display.session_remaining.kind == EstimateKind::unbounded,
+          "Unbounded session stays unbounded");
+    input.completed = true;
+    check(calculate_timing(input).display.session_remaining.value == 0ms,
+          "Completed session displays zero");
+}
 } // namespace
 
 int main() {
@@ -92,6 +163,7 @@ int main() {
         {"Speed, completion limits, loop cycles and unknown duration", timing_policy_and_speed},
         {"Clamped positions, equal-length shuffled prefix and inactive states",
          timing_clamps_and_cycles},
+        {"Common-phase display clocks preserve precise timing", aligned_display_sample},
     };
     int failures = 0;
     for (const auto& test : tests) {

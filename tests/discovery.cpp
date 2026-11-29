@@ -89,6 +89,8 @@ struct Fixture {
     }
 };
 void configuration_save_revision() {
+    // Contract: Only committed persistent changes advance the save revision;
+    // metadata, identical scans, scan requests and failures do not dirty settings.
     using Paths = std::vector<std::filesystem::path>;
     Fixture f({DirectoryEntry{1, "/music", {}, false}});
     auto revision = [&] { return f.controller.snapshot().configuration_revision; };

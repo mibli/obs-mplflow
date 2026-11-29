@@ -39,8 +39,8 @@ class Source final {
         auto controller = persistence::restore(
             config, std::make_unique<ObsPlayer>(10s, ObsPlayer::Clock::now, output_),
             discovery::make_default_worker(), end_policy);
-        runtime_ = std::make_unique<ControllerRuntime>(std::move(controller));
-        access_ = std::make_shared<RuntimeAccess>(*runtime_);
+        runtime_ = std::make_shared<ControllerRuntime>(std::move(controller));
+        access_ = std::make_shared<RuntimeAccess>(runtime_);
         const auto* registry =
             static_cast<std::shared_ptr<EditorRegistry>*>(obs_source_get_type_data(parent));
         if (!registry || !*registry)
@@ -90,6 +90,21 @@ class Source final {
             post(Seek{Milliseconds{time}, state->state.token});
     }
 
+    // Called only by OBS on the parent source video tick. Native media actions
+    // have their own libobs signals, but Qt/automatic starts bypass those actions.
+    // Publish observed playback once per attempt, not optimistic load requests.
+    void tick() {
+        if (runtime_->failure())
+            return;
+        const auto published = snapshot();
+        const auto& s = published->state;
+        if (s.session == SessionState::active && s.token &&
+            s.player.state == PlayerState::playing && started_token_ != s.token) {
+            started_token_ = s.token;
+            obs_source_media_started(parent_);
+        }
+    }
+
     [[nodiscard]] obs_media_state state() const {
         if (runtime_->failure())
             return OBS_MEDIA_STATE_ERROR;
@@ -97,7 +112,8 @@ class Source final {
         const auto& s = published->state;
         switch (s.session) {
         case SessionState::idle:
-            return OBS_MEDIA_STATE_NONE;
+            // OBS 32.2.2 shows a restart icon for NONE but does not handle its
+            // play/pause click. Idle is restartable at the host boundary.
         case SessionState::stopped:
             return OBS_MEDIA_STATE_STOPPED;
         case SessionState::completed:
@@ -117,10 +133,11 @@ class Source final {
     const std::shared_ptr<ObsOutput> output_;
 
   private:
-    std::unique_ptr<ControllerRuntime> runtime_;
+    std::shared_ptr<ControllerRuntime> runtime_;
     obs_source_t* parent_;
     std::shared_ptr<EditorRegistry> registry_;
     std::shared_ptr<RuntimeAccess> access_;
+    std::optional<PlaybackToken> started_token_; // Parent video thread only.
 };
 
 template <class F> void guarded(void* data, F&& f) noexcept {
@@ -164,6 +181,9 @@ void activate(void* data) noexcept {
 }
 void deactivate(void* data) noexcept {
     guarded(data, [](Source& source) { source.post(SetSourceActive{false}); });
+}
+void tick(void* data, float) noexcept {
+    guarded(data, [](Source& source) { source.tick(); });
 }
 void render(void* data, gs_effect_t*) noexcept {
     guarded(data, [](Source& source) { source.output_->render(); });
@@ -226,6 +246,7 @@ void register_source(const std::shared_ptr<EditorRegistry>& registry) {
     info.save = save;
     info.activate = activate;
     info.deactivate = deactivate;
+    info.video_tick = tick;
     info.video_render = render;
     info.get_width = width;
     info.get_height = height;

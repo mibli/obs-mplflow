@@ -12,12 +12,20 @@ struct TimeEstimate {
     EstimateKind kind = EstimateKind::unavailable;
     std::optional<Milliseconds> value;
 };
+// Display-only sample at a common whole wall-second boundary of the current
+// media timeline. Never use these values for seeking, EOF, or session accounting.
+struct TimingDisplay {
+    std::optional<Milliseconds> elapsed;
+    TimeEstimate track_remaining;
+    TimeEstimate session_remaining;
+};
 struct PlaybackTiming {
     // Elapsed and duration are media timeline values; remaining values are wall time.
     std::optional<Milliseconds> elapsed;
     std::optional<Milliseconds> duration;
     TimeEstimate track_remaining;
     TimeEstimate session_remaining;
+    TimingDisplay display;
 };
 // All input durations are media timeline values. The controller supplies the
 // effective suffix (after current), and the configured durations for future cycles.

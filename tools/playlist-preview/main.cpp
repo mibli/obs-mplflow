@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
 #endif
         auto controller = persistence::restore(config, std::make_unique<preview::SimulatedPlayer>(),
                                                discovery::make_default_worker());
-        ControllerRuntime runtime(std::move(controller));
+        auto runtime = std::make_shared<ControllerRuntime>(std::move(controller));
         qt::WindowOptions options;
         options.simulate_environment = true;
 #ifdef PLAYLIST_HAVE_JSON
