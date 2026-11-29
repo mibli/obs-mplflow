@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "simulated_player.hpp"
 #include <algorithm>
 

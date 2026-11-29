@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #pragma once
 
 // Deliberately small test double of the public OBS 32.2.2 declarations used by

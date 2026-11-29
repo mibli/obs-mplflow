@@ -1,0 +1,24 @@
+<!-- SPDX-FileCopyrightText: 2026 [mibli@github] -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# Behavioral contracts
+
+The named cases and comments in `tests/` are the executable specification. This index describes the current intent rather than historical behavior.
+
+| Area | Contract | Tests (CTest targets) |
+| --- | --- | --- |
+| Identity | Nonzero unique occurrence IDs; allocator never recycles; duplicate locators allowed | playlist-tests, item-id-allocator-tests |
+| Editing | Immutable edits; reorder retains IDs; locator replacement creates identity; same-directory refresh preserves surviving children | playlist-editor-tests, directory-resolver-tests, playback-controller-tests |
+| Traversal | Sequential order and shuffle committed history; explicit historical jump releases suffix; ordinary Previous/Next retain history; nonlooping exhaustion does not wrap | playback-order-tests, playback-controller-tests |
+| Playback | Per-attempt tokens reject stale observations; manual stop/skip not completions; bounded failure recovery; only accepted ends count | player-interface-tests, mock-player-tests, playback-controller-tests, obs-player-contract-tests |
+| Lifecycle | Visibility and reactivation independent; genuine activation uses current policy; manual intent only controls current cycle; missing checkpoint starts fresh traversal; Resume retains paused attempt | playback-controller-tests, obs-source-contract-tests |
+| Discovery | Async results correlated to identity/request; failed scan retains cache; successful empty scan clears children | discovery-tests, directory-resolver-tests, playback-controller-tests |
+| Runtime | Serialized commands, immutable snapshots, fences, synchronized weak access detachment | controller-runtime-tests |
+| Timing | Unknown duration stays unknown; remaining estimates do not determine completion; display labels share quantized playback sample | timing-tests, qt-playlist-model-tests |
+| Persistence | Identity and high-water mark restored; invalid configuration rejected; acknowledged state serialized | persistence-tests, obs-source-contract-tests |
+| OBS | Independent source lifetimes; deferred decoder commands, observed readiness, stale-token rejection, audio forwarding and delegated rendering | obs-player-contract-tests, obs-source-contract-tests |
+| Notifications | Accepted terminal session fact only; FIFO when opted in; public signal retains provenance and current flag | playback-controller-tests, controller-runtime-tests, obs-source-contract-tests |
+| Scene automation | Disabled by default; UUID rename survives, missing target clears; no origin binding; current active program source and permitted provenance required | obs-source-contract-tests, qt-playlist-model-tests |
+| Presentation | Editor does not own runtime; controls consume snapshots; disabled selector remembers value; speed warning does not enforce backend range | qt-playlist-model-tests |
+
+The OBS double exercises production adapter code but is not an ABI or real-decoder test. Host QA remains necessary for GUI, mixer, rendering, timing and scene transitions. Precise ordering at a simultaneous scene change/completion and complete audio-tail delivery are not guaranteed.

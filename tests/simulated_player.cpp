@@ -1,4 +1,7 @@
-#include "../tools/playlist-preview/simulated_player.hpp"
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "../tools/mplflow-preview/simulated_player.hpp"
 #include <condition_variable>
 #include <iostream>
 #include <mutex>

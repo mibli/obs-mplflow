@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/obs/obs_output.hpp"
 
 #include <cstring>
@@ -86,9 +89,9 @@ void ObsOutput::forward_audio(obs_source_t* source, const audio_data* audio, boo
         }
         ready_.notify_one();
     } catch (const std::exception& e) {
-        blog(LOG_ERROR, "Playlist audio capture: %s", e.what());
+        blog(LOG_ERROR, "[obs-mplflow] Audio capture: %s", e.what());
     } catch (...) {
-        blog(LOG_ERROR, "Playlist audio capture: unexpected exception");
+        blog(LOG_ERROR, "[obs-mplflow] Audio capture: unexpected exception");
     }
 }
 

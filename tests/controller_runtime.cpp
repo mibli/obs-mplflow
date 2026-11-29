@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/discovery/worker.hpp"
 #include "application/playback/runtime_access.hpp"
 #include "support/mock_player.hpp"

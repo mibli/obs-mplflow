@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #pragma once
 
 #include "application/playback/playback_controller.hpp"
@@ -17,9 +20,9 @@ struct CompletionAction {
     }
 };
 
-inline constexpr char completion_signal[] = "playlist_session_completed";
+inline constexpr char completion_signal[] = "mplflow_session_completed";
 inline constexpr char completion_signal_decl[] =
-    "void playlist_session_completed(ptr source, string final_token, string reason, "
+    "void mplflow_session_completed(ptr source, string final_token, string reason, "
     "string completed_items, string unverified_completed_items, bool source_active, "
     "bool streaming_established, bool current)";
 

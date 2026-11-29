@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/discovery/worker.hpp"
 #include "adapters/obs/editor_registry.hpp"
 #include "adapters/obs/obs_output.hpp"
@@ -21,7 +24,7 @@ using namespace playback;
 using namespace std::chrono_literals;
 
 namespace {
-constexpr char source_id[] = "experimental_playlist_source";
+constexpr char source_id[] = "obs_mplflow_source";
 constexpr auto end_policy =
 #ifdef PLAYLIST_OBS_ACCEPT_UNVERIFIED_ENDS
     UnverifiedEndPolicy::accept;
@@ -45,7 +48,7 @@ class Source final {
         const auto* registry =
             static_cast<std::shared_ptr<EditorRegistry>*>(obs_source_get_type_data(parent));
         if (!registry || !*registry)
-            throw std::runtime_error("Playlist source registry unavailable");
+            throw std::runtime_error("MPLFlow source registry unavailable");
         registry_ = *registry;
         registry_->add(parent_, access_, read_completion_action(data));
     }
@@ -180,9 +183,9 @@ template <class F> void guarded(void* data, F&& f) noexcept {
     try {
         f(*static_cast<Source*>(data));
     } catch (const std::exception& e) {
-        blog(LOG_ERROR, "Playlist source: %s", e.what());
+        blog(LOG_ERROR, "[obs-mplflow] Source: %s", e.what());
     } catch (...) {
-        blog(LOG_ERROR, "Playlist source: unexpected exception");
+        blog(LOG_ERROR, "[obs-mplflow] Source: unexpected exception");
     }
 }
 
@@ -192,15 +195,15 @@ template <class T, class F> T query(void* data, T fallback, F&& f) noexcept {
 }
 
 const char* name(void*) noexcept {
-    return "Playlist Source (experimental)";
+    return "MPLFlow Media Playlist";
 }
 void* create(obs_data_t* data, obs_source_t* parent) noexcept {
     try {
         return new Source(data, parent);
     } catch (const std::exception& e) {
-        blog(LOG_ERROR, "Playlist source creation: %s", e.what());
+        blog(LOG_ERROR, "[obs-mplflow] Source creation: %s", e.what());
     } catch (...) {
-        blog(LOG_ERROR, "Playlist source creation: unexpected exception");
+        blog(LOG_ERROR, "[obs-mplflow] Source creation: unexpected exception");
     }
     return nullptr;
 }
@@ -270,7 +273,7 @@ obs_properties_t* properties(void*) noexcept {
         return nullptr;
     if (auto* message = obs_properties_add_text(
             props, "playlist_manager_info",
-            "To configure this source, close this dialog and open Tools > Edit playlist, "
+            "To configure this source, close this dialog and open Tools > MPLFlow: Edit playlist, "
             "then select the source name. If the menu is unavailable, install a build "
             "with Qt editor support.",
             OBS_TEXT_INFO))
@@ -319,10 +322,18 @@ void register_source(const std::shared_ptr<EditorRegistry>& registry) {
 }
 } // namespace playlist::obs
 
+const char* obs_module_name() {
+    return "MPLFlow";
+}
+
+const char* obs_module_description() {
+    return "Media playlists and completion-driven scene automation for OBS Studio";
+}
+
 bool obs_module_load() {
     try {
         if (!signal_handler_add(obs_get_signal_handler(), playlist::obs::completion_signal_decl))
-            throw std::runtime_error("Playlist completion signal registration failed");
+            throw std::runtime_error("MPLFlow completion signal registration failed");
         auto registry = std::make_shared<playlist::obs::EditorRegistry>();
         playlist::obs::register_source(registry);
 #ifdef PLAYLIST_OBS_QT_EDITOR
@@ -331,7 +342,7 @@ bool obs_module_load() {
 #endif
         return true;
     } catch (const std::exception& e) {
-        blog(LOG_ERROR, "Playlist module load: %s", e.what());
+        blog(LOG_ERROR, "[obs-mplflow] Module load: %s", e.what());
         return false;
     } catch (...) {
         return false;

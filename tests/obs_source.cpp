@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/obs/editor_registry.hpp"
 #include "adapters/obs/source_settings.hpp"
 #include "adapters/persistence/json_codec.hpp"
@@ -8,6 +11,7 @@
 #include <memory>
 #include <obs-module.h>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -78,6 +82,8 @@ void completion_signal_contract() {
     const auto registry = *static_cast<std::shared_ptr<obs::EditorRegistry>*>(info.type_data);
     const auto access = registry->find(parent.get());
     std::vector<SignalRecord> records;
+    check(std::string_view(obs::completion_signal) == "mplflow_session_completed",
+          "Public completion signal is namespaced to MPLFlow");
     signal_handler_connect(obs_get_signal_handler(), obs::completion_signal, record_completion,
                            &records);
     registry->set_automation_ready(true);
@@ -275,7 +281,14 @@ void source_contract() {
     fake_obs::reset();
     check(obs_module_load(), "Module loads");
     const auto& info = fake_obs::registered_source();
-    check(std::string(info.id) == "experimental_playlist_source", "Stable source ID");
+    // Contract: public module and source identities belong to MPLFlow, not the prototype.
+    check(std::string(obs_module_name()) == "MPLFlow", "Branded module name");
+    check(std::string_view(obs_module_description()).find("Media playlists") !=
+              std::string_view::npos,
+          "Module description identifies its purpose");
+    check(std::string(info.id) == "obs_mplflow_source", "MPLFlow source registration ID");
+    check(std::string(info.get_name(nullptr)) == "MPLFlow Media Playlist",
+          "Branded source display name");
     check((info.output_flags &
            (OBS_SOURCE_AUDIO | OBS_SOURCE_VIDEO | OBS_SOURCE_CONTROLLABLE_MEDIA)) ==
               (OBS_SOURCE_AUDIO | OBS_SOURCE_VIDEO | OBS_SOURCE_CONTROLLABLE_MEDIA),
@@ -301,8 +314,8 @@ void source_contract() {
         check(property && obs_property_text_type(property) == OBS_TEXT_INFO &&
                   obs_property_text_info_word_wrap(property),
               "Only a wrapped read-only instruction");
-        check(std::string(obs_property_description(property)).find("Tools > Edit playlist") !=
-                      std::string::npos &&
+        check(std::string(obs_property_description(property))
+                          .find("Tools > MPLFlow: Edit playlist") != std::string::npos &&
                   std::string(obs_property_name(property)) != obs::configuration_key,
               "Instruction identifies the editor without exposing JSON");
         check(!obs_property_next(&property), "No additional native controls");

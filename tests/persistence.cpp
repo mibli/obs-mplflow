@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "application/persistence/configuration.hpp"
 #include "support/mock_player.hpp"
 #ifdef PLAYLIST_HAVE_JSON

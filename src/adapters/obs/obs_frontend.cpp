@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/obs/obs_frontend.hpp"
 #include "adapters/obs/editor_registry.hpp"
 #include "adapters/qt/playlist_window.hpp"
@@ -105,7 +108,8 @@ class Frontend final : public QObject {
         main_ = static_cast<QWidget*>(obs_frontend_get_main_window());
         if (!main_)
             throw std::runtime_error("OBS main window unavailable");
-        action_ = static_cast<QAction*>(obs_frontend_add_tools_menu_qaction("Edit playlist"));
+        action_ =
+            static_cast<QAction*>(obs_frontend_add_tools_menu_qaction("MPLFlow: Edit playlist"));
         if (!action_)
             throw std::runtime_error("OBS Tools menu unavailable");
         menu_ = new QMenu(main_.data());
@@ -138,9 +142,9 @@ class Frontend final : public QObject {
         try {
             f();
         } catch (const std::exception& e) {
-            blog(LOG_ERROR, "Playlist frontend: %s", e.what());
+            blog(LOG_ERROR, "[obs-mplflow] Frontend: %s", e.what());
         } catch (...) {
-            blog(LOG_ERROR, "Playlist frontend: unexpected exception");
+            blog(LOG_ERROR, "[obs-mplflow] Frontend: unexpected exception");
         }
     }
 
@@ -185,7 +189,7 @@ class Frontend final : public QObject {
                     [this, item] { guarded([&] { open(item); }); });
         }
         if (available.empty())
-            menu_->addAction("No playlist sources")->setEnabled(false);
+            menu_->addAction("No MPLFlow sources")->setEnabled(false);
     }
 
     void open(const Choice& item) {
@@ -210,7 +214,7 @@ class Frontend final : public QObject {
             guarded([&] { (void)registry_->set_completion_action(access, {}); });
         };
         auto widget = qt::make_playlist_window(item.access, options);
-        widget->setWindowTitle(QStringLiteral("Playlist — ") + item.name);
+        widget->setWindowTitle(QStringLiteral("MPLFlow — ") + item.name);
         windows_.push_back({item.access, QPointer<QWidget>(widget.get())});
         widget->setAttribute(Qt::WA_DeleteOnClose);
         widget.release()->show(); // Parent owns the dialog; QPointer observes it.
@@ -359,7 +363,8 @@ class Frontend final : public QObject {
         // Conflicting simultaneous requests are ambiguous. Never choose by pointer
         // ordering or chain multiple automatic transitions in one frontend poll.
         if (targets.size() > 1) {
-            blog(LOG_WARNING, "Playlist scene switching: conflicting completion actions ignored");
+            blog(LOG_WARNING,
+                 "[obs-mplflow] Scene switching: conflicting completion actions ignored");
             return;
         }
         if (targets.size() == 1) {
@@ -483,9 +488,9 @@ void install_frontend(std::shared_ptr<EditorRegistry> registry) noexcept {
         instance->start();
         frontend = std::move(instance);
     } catch (const std::exception& e) {
-        blog(LOG_ERROR, "Playlist frontend unavailable: %s", e.what());
+        blog(LOG_ERROR, "[obs-mplflow] Frontend unavailable: %s", e.what());
     } catch (...) {
-        blog(LOG_ERROR, "Playlist frontend unavailable");
+        blog(LOG_ERROR, "[obs-mplflow] Frontend unavailable");
     }
 }
 

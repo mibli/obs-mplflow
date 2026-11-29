@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/obs/obs_player.hpp"
 #include "adapters/obs/obs_output.hpp"
 
@@ -154,9 +157,9 @@ struct ObsPlayer::Impl {
         try {
             static_cast<Impl*>(data)->tick();
         } catch (const std::exception& e) {
-            blog(LOG_ERROR, "Playlist OBS player tick: %s", e.what());
+            blog(LOG_ERROR, "[obs-mplflow] Player tick: %s", e.what());
         } catch (...) {
-            blog(LOG_ERROR, "Playlist OBS player tick: unexpected exception");
+            blog(LOG_ERROR, "[obs-mplflow] Player tick: unexpected exception");
         }
     }
 
@@ -245,7 +248,7 @@ struct ObsPlayer::Impl {
                           request.options.close_when_inactive);
         obs_data_set_int(settings.get(), "speed_percent", request.options.speed_percent);
 
-        auto* raw = obs_source_create_private("ffmpeg_source", "Playlist decoder", settings.get());
+        auto* raw = obs_source_create_private("ffmpeg_source", "MPLFlow decoder", settings.get());
         if (!raw)
             return "Cannot create private OBS media source";
         SourceRef source{raw, obs_source_release};

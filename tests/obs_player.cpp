@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/obs/obs_player.hpp"
 #include "application/playback/playback_controller.hpp"
 #include "support/obs/fake_obs.hpp"

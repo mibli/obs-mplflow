@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #pragma once
 
 #include "application/playback/player.hpp"
@@ -8,7 +11,7 @@ namespace playlist::obs {
 
 class ObsOutput;
 
-// Experimental OBS 32.2.2 Media Source adapter. See OBS_BACKEND.md for the
+// OBS Media Source adapter. See docs/OBS_BACKEND.md for the
 // supported subset. Media Source can report unverified ends, not authoritative EOF.
 // Construct with an initialized OBS audio/video context; destroy before OBS
 // shutdown, outside OBS tick callbacks and the event sink. The Player owner

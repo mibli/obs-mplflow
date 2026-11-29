@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/discovery/worker.hpp"
 #include "adapters/filesystem/directory_resolver.hpp"
 #ifdef PLAYLIST_HAVE_METADATA

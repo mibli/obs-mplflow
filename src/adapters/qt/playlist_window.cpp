@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "adapters/qt/playlist_window.hpp"
 #include "adapters/qt/playlist_model.hpp"
 #include "application/playback/controller_runtime.hpp"
@@ -56,7 +59,7 @@ class PlaylistWindow final : public QWidget {
     explicit PlaylistWindow(std::shared_ptr<RuntimeAccess> runtime, qt::WindowOptions options)
         : QWidget(options.parent), runtime_(std::move(runtime)), options_(std::move(options)) {
         setWindowFlag(Qt::Dialog);
-        setWindowTitle("Playlist manager");
+        setWindowTitle("MPLFlow Playlist Manager");
         setAttribute(Qt::WA_QuitOnClose, false);
         auto* layout = new QVBoxLayout(this);
         status_ = new QLabel(this);
@@ -271,10 +274,10 @@ class PlaylistWindow final : public QWidget {
         transport_ = std::make_unique<QWidget>(options_.embedded_transport ? this : nullptr);
         transport_->setAttribute(Qt::WA_QuitOnClose, options_.simulate_environment);
         transport_->setWindowTitle(options_.simulate_environment
-                                       ? "Media Playlist Source — transport (silent simulation)"
-                                       : "Media Playlist Source — transport");
+                                       ? "MPLFlow — transport (silent simulation)"
+                                       : "MPLFlow — transport");
         auto* layout = new QHBoxLayout(transport_.get());
-        layout->addWidget(new QLabel("Media Playlist Source", transport_.get()));
+        layout->addWidget(new QLabel("MPLFlow", transport_.get()));
         if (!options_.embedded_transport)
             icon_action(layout, "Playlist manager", "view-list-details",
                         QStyle::SP_FileDialogListView, [this] {

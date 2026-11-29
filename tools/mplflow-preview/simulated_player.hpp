@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 [mibli@github]
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #pragma once
 #include "application/playback/player.hpp"
 #include <condition_variable>
@@ -20,7 +23,7 @@ class SimulatedPlayer final : public playback::Player {
     [[nodiscard]] playback::PlayerStatus status() const override;
 
   private:
-    void publish(); // mutex held; sink must only enqueue
+    void publish();         // mutex held; sink must only enqueue
     void sample_position(); // mutex held; uses current playback anchor
     void run(std::stop_token stop);
     mutable std::mutex mutex_;
