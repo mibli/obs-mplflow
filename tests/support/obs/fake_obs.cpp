@@ -52,6 +52,8 @@ std::function<void()> duration_hook;
 std::function<void()> release_hook;
 audio_output audio_context;
 video_output video_context;
+signal_handler global_signals;
+std::string global_declaration;
 } // namespace
 
 namespace fake_obs {
@@ -67,6 +69,8 @@ void reset() {
     if (registered.free_type_data)
         registered.free_type_data(registered.type_data);
     registered = {};
+    global_signals = {};
+    global_declaration.clear();
     ticks.clear();
     sources.clear();
     available = true;
@@ -162,6 +166,13 @@ void obs_data_release(obs_data_t* data) {
     --settings_count;
     delete data;
 }
+bool obs_data_get_bool(obs_data_t* data, const char* name) {
+    const auto it = data->values.find(name);
+    if (it != data->values.end())
+        if (const auto* value = std::get_if<bool>(&it->second))
+            return *value;
+    return false;
+}
 void obs_data_set_bool(obs_data_t* data, const char* name, bool value) {
     data->values[name] = value;
 }
@@ -191,12 +202,49 @@ void obs_source_release(obs_source_t* source) {
 bool obs_obj_invalid(void* obj) {
     return static_cast<obs_source*>(obj)->invalid;
 }
+signal_handler_t* obs_get_signal_handler() {
+    return &global_signals;
+}
+bool signal_handler_add(signal_handler_t* handler, const char* declaration) {
+    if (handler != &global_signals || !global_declaration.empty())
+        return false;
+    global_declaration = declaration;
+    return true;
+}
+void signal_handler_signal(signal_handler_t* handler, const char* signal, calldata_t* params) {
+    if (handler == &global_signals &&
+        global_declaration.starts_with(std::string("void ") + signal + "(") && handler->callback)
+        handler->callback(handler->data, params);
+}
+void calldata_set_ptr(calldata_t* params, const char* name, void* value) {
+    params->values[name] = value;
+}
+void calldata_set_string(calldata_t* params, const char* name, const char* value) {
+    params->values[name] = std::string(value);
+}
+void calldata_set_bool(calldata_t* params, const char* name, bool value) {
+    params->values[name] = value;
+}
+void calldata_free(calldata_t* params) {
+    params->values.clear();
+}
+void* calldata_ptr(const calldata_t* params, const char* name) {
+    return std::get<void*>(params->values.at(name));
+}
+const char* calldata_string(const calldata_t* params, const char* name) {
+    return std::get<std::string>(params->values.at(name)).c_str();
+}
+bool calldata_bool(const calldata_t* params, const char* name) {
+    return std::get<bool>(params->values.at(name));
+}
 signal_handler_t* obs_source_get_signal_handler(const obs_source_t* source) {
     return &source->signals;
 }
 void signal_handler_connect(signal_handler_t* handler, const char* signal,
                             signal_callback_t callback, void* data) {
-    if (std::string{signal} == "media_ended") {
+    if (std::string{signal} == "media_ended" ||
+        (handler == &global_signals &&
+         global_declaration.starts_with(std::string("void ") + signal + "("))) {
         handler->callback = callback;
         handler->data = data;
     }
@@ -246,6 +294,9 @@ void obs_source_media_play_pause(obs_source_t* source, bool pause) {
 }
 void obs_source_media_started(obs_source_t* source) {
     ++source->view.media_started_signals;
+}
+void obs_source_media_ended(obs_source_t* source) {
+    ++source->view.media_ended_signals;
 }
 void obs_source_media_stop(obs_source_t* source) {
     ++source->view.stop_requests;

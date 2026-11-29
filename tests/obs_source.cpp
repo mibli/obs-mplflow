@@ -40,6 +40,214 @@ auto ids(const persistence::Configuration& c) {
     return result;
 }
 
+struct SignalRecord {
+    void* source;
+    std::string token;
+    std::string reason;
+    std::string completed;
+    std::string unverified;
+    bool active;
+    bool streaming;
+    bool current;
+};
+
+void record_completion(void* data, calldata_t* params) {
+    static_cast<std::vector<SignalRecord>*>(data)->push_back(
+        {calldata_ptr(params, "source"), calldata_string(params, "final_token"),
+         calldata_string(params, "reason"), calldata_string(params, "completed_items"),
+         calldata_string(params, "unverified_completed_items"),
+         calldata_bool(params, "source_active"), calldata_bool(params, "streaming_established"),
+         calldata_bool(params, "current")});
+}
+
+// Contract: the real source callback emits a public completion signal only for
+// accepted terminal sessions. The event survives a restart before the tick,
+// but a superseded completion cannot start a native end notification or action.
+// This case runs in both strict and acceptance builds of the same source code.
+void completion_signal_contract() {
+    fake_obs::reset();
+    check(obs_module_load(), "Module registers the public completion signal");
+    const auto& info = fake_obs::registered_source();
+    const std::unique_ptr<obs_data_t, decltype(&obs_data_release)> settings{obs_data_create(),
+                                                                            obs_data_release};
+    const std::unique_ptr<obs_source_t, decltype(&obs_source_release)> parent{
+        obs_source_create_private("parent", "parent", settings.get()), obs_source_release};
+    const std::unique_ptr<void, decltype(info.destroy)> source{
+        info.create(settings.get(), parent.get()), info.destroy};
+    check(bool(source), "Source creates");
+    const auto registry = *static_cast<std::shared_ptr<obs::EditorRegistry>*>(info.type_data);
+    const auto access = registry->find(parent.get());
+    std::vector<SignalRecord> records;
+    signal_handler_connect(obs_get_signal_handler(), obs::completion_signal, record_completion,
+                           &records);
+    registry->set_automation_ready(true);
+    registry->set_streaming(true);
+    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/one.mp3"}}}),
+          "Insert track");
+    check(access->post(SetPlaybackPolicy{{false, false, 1}}), "Set limit");
+    check(registry->set_completion_action(access, {"target", true}), "Configure action");
+    info.activate(source.get());
+    pump(info, source.get(), [&] { return fake_obs::source_count() == 2; });
+    auto ready = [&](size_t index) {
+        fake_obs::source(index).state = OBS_MEDIA_STATE_PLAYING;
+        fake_obs::source(index).duration = 10000;
+        fake_obs::audio(index);
+        pump(info, source.get(),
+             [&] { return access->snapshot()->state.player.state == PlayerState::playing; });
+    };
+    ready(1);
+    const auto token = *access->snapshot()->state.token;
+    fake_obs::source(1).state = OBS_MEDIA_STATE_ENDED;
+    fake_obs::ended(1);
+    pump(info, source.get(), [&] {
+        const auto session = access->snapshot()->state.session;
+        return session == SessionState::completed || session == SessionState::failed;
+    });
+    info.video_tick(source.get(), 0.016f);
+#ifdef PLAYLIST_OBS_ACCEPT_UNVERIFIED_ENDS
+    check(records.size() == 1 && records[0].source == parent.get() &&
+              records[0].token == std::to_string(token) && records[0].reason == "item_limit" &&
+              records[0].completed == "1" && records[0].unverified == "1" && records[0].active &&
+              records[0].streaming && records[0].current,
+          "Public event preserves token, reason, counts and environmental facts");
+    check(fake_obs::source(0).media_ended_signals == 1, "One native session end");
+    const auto actions = registry->take_completion_actions();
+    check(actions.size() == 1 && actions.front().event.final_token == token &&
+              obs::should_switch_scene(actions.front().action, actions.front().event,
+                                       access->snapshot()->state, "origin"),
+          "Action consumes the same accepted completion, not the native signal");
+    info.video_tick(source.get(), 0.016f);
+    check(records.size() == 1 && registry->take_completion_actions().empty(),
+          "No duplicate delivery");
+
+    // Produce a second completion, then acknowledge Stop before the parent tick.
+    info.media_restart(source.get());
+    pump(info, source.get(), [&] { return fake_obs::source_count() == 3; });
+    ready(2);
+    fake_obs::source(2).state = OBS_MEDIA_STATE_ENDED;
+    fake_obs::ended(2);
+    fake_obs::tick();
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (access->snapshot()->state.session != SessionState::completed) {
+        check(std::chrono::steady_clock::now() < deadline, "Completion before parent tick");
+        std::this_thread::yield();
+    }
+    info.media_stop(source.get());
+    while (access->snapshot()->state.session != SessionState::stopped) {
+        check(std::chrono::steady_clock::now() < deadline, "Stop before parent tick");
+        std::this_thread::yield();
+    }
+    info.video_tick(source.get(), 0.016f);
+    check(records.size() == 2 && !records.back().current &&
+              fake_obs::source(0).media_ended_signals == 1 &&
+              registry->take_completion_actions().empty(),
+          "Historical fact delivered; stale automation and native end suppressed");
+#else
+    check(access->snapshot()->state.session == SessionState::failed && records.empty() &&
+              fake_obs::source(0).media_ended_signals == 0 &&
+              registry->take_completion_actions().empty(),
+          "Strict policy never announces rejected ambiguous end");
+#endif
+    signal_handler_disconnect(obs_get_signal_handler(), obs::completion_signal, record_completion,
+                              &records);
+}
+
+// Contract: host-only settings are opt-in, tied to UUIDs, and invalidated by an
+// authoritative scene-list reconciliation even without any notification.
+// Collection transitions never treat temporary absence as deletion. Rule edits
+// and deletion cancel pending actions; same-target requests and stale completions
+// cannot trigger a switch. No scene name is used as identity.
+void scene_action_contract() {
+    fake_obs::reset();
+    check(obs_module_load(), "Module loads for scene-rule tests");
+    const auto& info = fake_obs::registered_source();
+    const std::unique_ptr<obs_data_t, decltype(&obs_data_release)> settings{obs_data_create(),
+                                                                            obs_data_release};
+    const std::unique_ptr<obs_source_t, decltype(&obs_source_release)> parent{
+        obs_source_create_private("parent", "parent", settings.get()), obs_source_release};
+    const std::unique_ptr<void, decltype(info.destroy)> source{
+        info.create(settings.get(), parent.get()), info.destroy};
+    check(bool(source), "Source creates");
+    const auto registry = *static_cast<std::shared_ptr<obs::EditorRegistry>*>(info.type_data);
+    const auto access = registry->find(parent.get());
+    check(registry->completion_action(parent.get()) == obs::CompletionAction{},
+          "New source defaults disabled");
+    const obs::CompletionAction rule{"uuid-target", false};
+    check(registry->set_completion_action(access, rule), "Rule edit accepted");
+    check(registry->take_save_request() && !registry->take_save_request(),
+          "Rule edits coalesce one save");
+    info.save(source.get(), settings.get());
+    check(obs::read_completion_action(settings.get()) == rule,
+          "Rule persists separately from playlist JSON");
+
+    registry->reconcile_scenes({});
+    check(registry->completion_action(parent.get()) == rule && !registry->take_save_request(),
+          "No destructive reconciliation during collection loading");
+    registry->set_automation_ready(true);
+    registry->reconcile_scenes({"uuid-origin", "uuid-target"});
+    check(registry->completion_action(parent.get()) == rule && !registry->take_save_request(),
+          "Scene rename leaves the UUID-based rule unchanged");
+    const SessionCompleted event{1, CompletionReason::item_limit, 1, 0, true, true};
+    registry->publish_completion(parent.get(), event);
+    registry->reconcile_scenes({"uuid-origin", "new-uuid-for-same-name"});
+    check(registry->completion_action(parent.get()) == obs::CompletionAction{} &&
+              registry->take_completion_actions().empty() && registry->take_save_request(),
+          "Missing target clears rule, pending action and requests save even without a signal");
+    info.save(source.get(), settings.get());
+    check(obs::read_completion_action(settings.get()) == obs::CompletionAction{},
+          "Cleared rule persists");
+    registry->reconcile_scenes({"uuid-origin", "uuid-target"});
+    check(!registry->completion_action(parent.get()).enabled(),
+          "Reappearing identity does not re-enable rule");
+    check(registry->set_completion_action(access, rule), "New explicit selection accepted");
+    registry->publish_completion(parent.get(), event);
+    check(registry->take_completion_actions().empty(), "Observed token never replays on rule edit");
+    auto next = event;
+    ++next.final_token;
+    registry->publish_completion(parent.get(), next);
+    registry->discard_completion_actions();
+    check(registry->take_completion_actions().empty(),
+          "Program scene change cancels pending action");
+    ++next.final_token;
+    registry->publish_completion(parent.get(), next);
+    registry->set_automation_ready(false);
+    check(registry->take_completion_actions().empty(), "Collection change cancels pending action");
+    registry->reconcile_scenes({});
+    check(registry->completion_action(parent.get()) == rule,
+          "Collection absence preserves rule while suspended");
+    registry->set_automation_ready(true);
+    registry->reconcile_scenes({"uuid-target"});
+    check(registry->completion_action(parent.get()) == rule,
+          "Only destination membership matters; unrelated scene removal preserves rule");
+
+    auto state = access->snapshot()->state;
+    state.session = SessionState::completed;
+    state.source_active = true;
+    state.last_completion = event;
+    check(obs::should_switch_scene(rule, event, state, "uuid-origin"),
+          "Current verified completion can switch");
+    check(obs::should_switch_scene(rule, event, state, "other"),
+          "Any current program scene other than destination is eligible");
+    check(!obs::should_switch_scene({}, event, state, "uuid-origin") &&
+              !obs::should_switch_scene(rule, event, state, "uuid-target") &&
+              !obs::should_switch_scene(rule, event, state, ""),
+          "Disabled, missing program scene or already-current destination never switches");
+    auto ambiguous = event;
+    ambiguous.unverified_completed_items = 1;
+    state.last_completion = ambiguous;
+    check(!obs::should_switch_scene(rule, ambiguous, state, "uuid-origin") &&
+              obs::should_switch_scene({"uuid-target", true}, ambiguous, state, "uuid-origin"),
+          "Accepted unverified ends require separate automation permission");
+    state.source_active = false;
+    check(!obs::should_switch_scene(rule, event, state, "uuid-origin"),
+          "Inactive source cannot switch");
+    state.source_active = true;
+    state.last_completion = event;
+    state.session = SessionState::active;
+    check(!obs::should_switch_scene(rule, event, state, "uuid-origin"),
+          "Restarted source rejects stale event");
+}
+
 // Contract: production source callbacks compose one live runtime, decoder and
 // output bridge per source. A source may be edited off-scene and persisted via
 // its JSON string; editor access must neither own the source nor outlive its
@@ -50,7 +258,7 @@ auto ids(const persistence::Configuration& c) {
 //   1. Register the source, verify informational Properties and create an
 //      empty, restartable input.
 //   2. Edit the existing runtime off-scene, including duplicate occurrences;
-//      verify stable identities, coalesced saves and streaming facts.
+//      verify stable identities, coalesced saves, streaming facts and action settings.
 //   3. Start through the native restart callback, verify decoder ownership,
 //      copied audio, delegated video and observed parent media-start signal.
 //   4. Activate/deactivate, reconcile an off-scene policy change, reactivate
@@ -59,7 +267,7 @@ auto ids(const persistence::Configuration& c) {
 //      Stop-only to Stop-and-reactivate while hidden. Retire the source while
 //      its editor access lives.
 //   5. Restore the same JSON checkpoint, edit a directory, and verify that the
-//      old access remains detached and every resource is retired.
+//      old access remains detached, action settings persist, and every resource retires.
 //   6. Reject malformed JSON without silently replacing the checkpoint.
 // The libobs double exercises our real callbacks, not OBS's GUI, ABI or decoder.
 void source_contract() {
@@ -135,8 +343,12 @@ void source_contract() {
     check(registry->take_save_request() && !registry->take_save_request(),
           "Committed move requests one coalesced save");
     check(std::string(obs_data_get_string(settings.get(), "unrelated_setting")) == "retain me",
-          "Save writes only the playlist JSON setting");
+          "Save leaves unrelated OBS settings intact");
 
+    const obs::CompletionAction saved_action{"scene-b", true};
+    check(registry->set_completion_action(access, saved_action), "Edit host-only action off-scene");
+    check(registry->take_save_request() && !registry->take_save_request(),
+          "Host action requests save");
     registry->set_streaming(true);
     pump(info, source.get(), [&] { return access->snapshot()->state.streaming_established; });
     check(!registry->take_save_request(), "Environment facts do not request save");
@@ -302,6 +514,8 @@ void source_contract() {
               saved().lifecycle == lifecycle,
           "JSON restores identity, order and both lifecycle choices");
     const auto restored = registry->find(parent.get());
+    check(registry->completion_action(parent.get()) == saved_action,
+          "Host-only rule restores with the same scene UUIDs");
     check(restored != access && restored->connected() && !access->connected(),
           "Recreated source has a new access handle; old handle stays detached");
     pump(info, source.get(), [&] { return restored->snapshot()->state.streaming_established; });
@@ -331,9 +545,11 @@ int main() {
         source_contract();
         check(fake_obs::live_settings() == 0 && fake_obs::source(0).releases == 1,
               "All test settings and parent reference retired");
+        completion_signal_contract();
+        scene_action_contract();
         fake_obs::reset();
         std::cout << "PASS: registration, live editor access, native toolbar, transport, "
-                     "routing and JSON persistence\n";
+                     "routing, JSON persistence, completion events and scene rule contracts\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

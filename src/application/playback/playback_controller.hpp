@@ -16,6 +16,18 @@
 namespace playlist::playback {
 
 enum class SessionState { idle, active, stopped, completed, failed };
+// A discrete terminal fact, not a duration estimate or an automation command.
+// The final attempt token identifies this completion within one runtime lifetime.
+enum class CompletionReason { item_limit, traversal_exhausted };
+struct SessionCompleted {
+    PlaybackToken final_token;
+    CompletionReason reason;
+    std::size_t completed_items;
+    std::size_t unverified_completed_items;
+    bool source_active;
+    bool streaming_established;
+    bool operator==(const SessionCompleted&) const = default;
+};
 // Integration-time choice, deliberately not a persisted playlist preference.
 // Strict is the default; accepting ambiguous ends can count decoder failures.
 enum class UnverifiedEndPolicy { reject, accept };
@@ -173,6 +185,8 @@ struct ControllerSnapshot {
     // Advances on committed user configuration changes and changed nonautomatic scans.
     // Not persisted; hosts may coalesce save requests independently of playback updates.
     std::uint64_t configuration_revision = 0;
+    // Last terminal fact, retained across later publications and sessions; not persisted.
+    std::optional<SessionCompleted> last_completion;
 };
 
 // One owner thread drains messages and reads state. Any producer may post commands.
@@ -225,7 +239,7 @@ class PlaybackController final {
     void advance(AdvanceReason reason);
     void fail(std::string error);
     void handle_failure(std::string error);
-    void complete();
+    void complete(CompletionReason reason);
     void begin_manual_navigation();
     void reset_session();
     void set_policy(PlaybackPolicy policy);
@@ -273,6 +287,7 @@ class PlaybackController final {
     std::size_t completed_items_ = 0;
     std::size_t unverified_completed_items_ = 0;
     std::uint64_t configuration_revision_ = 0;
+    std::optional<SessionCompleted> last_completion_;
     const UnverifiedEndPolicy unverified_end_policy_;
     std::map<ItemId, std::string> failed_items_;
     // Frozen candidate set for one consecutive failure episode. New discoveries

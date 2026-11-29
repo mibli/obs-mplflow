@@ -5,8 +5,9 @@
 
 namespace playlist::playback {
 
-ControllerRuntime::ControllerRuntime(std::unique_ptr<PlaybackController> controller)
-    : controller_(std::move(controller)) {
+ControllerRuntime::ControllerRuntime(std::unique_ptr<PlaybackController> controller,
+                                     CompletionDelivery completion_delivery)
+    : controller_(std::move(controller)), completion_delivery_(completion_delivery) {
     if (!controller_) {
         throw std::invalid_argument("Runtime requires a controller");
     }
@@ -60,6 +61,13 @@ std::exception_ptr ControllerRuntime::failure() const {
     return failure_;
 }
 
+std::deque<SessionCompleted> ControllerRuntime::take_completions() {
+    std::deque<SessionCompleted> result;
+    std::lock_guard lock(publication_mutex_);
+    result.swap(completions_);
+    return result;
+}
+
 void ControllerRuntime::run(std::stop_token stop) noexcept {
     try {
         std::uint64_t revision = 0;
@@ -71,6 +79,10 @@ void ControllerRuntime::run(std::stop_token stop) noexcept {
                 PublishedSnapshot{++revision, controller_->snapshot()});
             {
                 std::lock_guard lock(publication_mutex_);
+                const auto& completion = next->state.last_completion;
+                if (completion_delivery_ == CompletionDelivery::queue && completion &&
+                    completion != published_->state.last_completion)
+                    completions_.push_back(*completion);
                 published_.swap(next);
             }
             publication_ready_.notify_all();

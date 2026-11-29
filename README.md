@@ -1,6 +1,58 @@
-# Playlist source — v28 lifecycle intent simplification
+# Playlist source — v30 destination-only scene automation
 
 A standalone C++20/Qt 6 prototype of a new OBS playlist source. No upstream plugin implementation code is copied into this tree. The preview uses a silent simulated player; an experimental optional OBS Media Source adapter exists since v22, and v24 adds a loadable source target with native controls and parent output routing. Licensing for future distribution is deliberately undecided. The sections below document historical iterations; PROJECT_CONTEXT.txt consolidates current behavior and NEXT_PROMPT.txt provides a continuation prompt. The latest sections supersede older contracts.
+
+## v30 — Destination-only completion action
+
+Open **Tools > Edit playlist > source name**, then **Completion action…**.
+Switching is disabled by default and by Defaults. Enable it and choose a
+**Destination scene**. No originating scene is configured or tracked. The
+existing source lifecycle applies normally, including for shared sources.
+
+The action runs only after accepted session completion (item limit reached or
+nonlooping traversal exhausted), not after intermediate tracks, manual stop/skip,
+failed sessions or estimated remaining time. For the recommended native build
+with `OBS_ACCEPT_UNVERIFIED_ENDS=ON`, also enable **Allow accepted unverified
+completions** to permit ambiguous OBS Media Source endings to switch scenes.
+This may include seek-induced premature MP3 EOF; the separate permission is off
+by default.
+
+At dispatch the source must still be active within the current program scene,
+not just the Studio Mode preview. A destination already current is a no-op.
+Existing pending-action cancellation on program scene changes, rule edits and
+collection transitions is retained. No special handling for moving between
+scenes containing the same source; precise ordering around scene transitions is
+not guaranteed. Same-target requests in one poll coalesce; conflicting requests
+are suppressed. This is best-effort asynchronous automation.
+
+The destination UUID and unverified permission are stored in separate OBS source
+settings, not playlist JSON. Renames retain identity and update the displayed
+name. A missing destination clears the entire rule and requests saving even
+without a deletion notification; reconciliation runs every 250 ms when the
+collection is ready. Removing unrelated scenes does not clear the rule. A
+same-name replacement does not restore it. Collection loading/cleanup suspends
+validation and actions. Headless builds publish notifications but do not switch
+scenes or validate rules. No migration or removal of the experimental v29 origin
+setting is needed; it is simply no longer read or written.
+
+The public global libobs signal `playlist_session_completed` and current-only
+native `media_ended` notification are unchanged from v29. The global signal
+includes source, final token, reason, accepted and unverified counts, activity,
+streaming state and whether the completion was still current when sampled.
+Token and counters are decimal strings. The synchronous video-thread callback
+requires consumers to copy borrowed data, enqueue work and revalidate on the
+frontend thread. See [OBS_BACKEND.md](OBS_BACKEND.md#v29-accepted-session-completion-and-frontend-scene-actions).
+No companion script is required.
+
+**Host smoke test:** use a disposable collection with a source in scene A and
+destination B. Set a finite limit, enable acceptance and the separate automation
+permission. Intermediate tracks must not switch; the final accepted end should
+switch once. Test disabled rules, permission off, manual Stop/Next and 400%
+failure, off-scene completion, already-current destination, rename/delete the
+destination, deletion of unrelated scenes, same-name replacement, save/restart,
+Defaults, collection switching and Studio Mode. Shared-source activation uses
+ordinary playback lifecycle. Check for audio-tail truncation. Actual Qt/OBS
+frontend behavior remains to be verified on the host. Build instructions unchanged.
 
 ## v28 — Visibility transitions are authoritative
 

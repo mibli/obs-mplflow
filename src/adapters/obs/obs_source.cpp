@@ -39,14 +39,15 @@ class Source final {
         auto controller = persistence::restore(
             config, std::make_unique<ObsPlayer>(10s, ObsPlayer::Clock::now, output_),
             discovery::make_default_worker(), end_policy);
-        runtime_ = std::make_shared<ControllerRuntime>(std::move(controller));
+        runtime_ =
+            std::make_shared<ControllerRuntime>(std::move(controller), CompletionDelivery::queue);
         access_ = std::make_shared<RuntimeAccess>(runtime_);
         const auto* registry =
             static_cast<std::shared_ptr<EditorRegistry>*>(obs_source_get_type_data(parent));
         if (!registry || !*registry)
             throw std::runtime_error("Playlist source registry unavailable");
         registry_ = *registry;
-        registry_->add(parent_, access_);
+        registry_->add(parent_, access_, read_completion_action(data));
     }
 
     ~Source() {
@@ -67,6 +68,7 @@ class Source final {
         // Host save may hold libobs source locks. Never wait here for the
         // controller, decoder, filesystem or GUI. Capture one publication.
         write_configuration(data, snapshot()->state);
+        write_completion_action(data, registry_->completion_action(parent_));
     }
 
     void play_pause(bool pause) {
@@ -94,6 +96,17 @@ class Source final {
     // have their own libobs signals, but Qt/automatic starts bypass those actions.
     // Publish observed playback once per attempt, not optimistic load requests.
     void tick() {
+        // Drain the runtime FIFO, not the most recent snapshot: a fast restart
+        // must not erase a historical completion before the next video tick.
+        for (const auto& event : runtime_->take_completions()) {
+            const bool current =
+                !runtime_->failure() && current_completion(event, snapshot()->state);
+            if (current) {
+                registry_->publish_completion(parent_, event);
+                obs_source_media_ended(parent_);
+            }
+            emit_completion(event, current);
+        }
         if (runtime_->failure())
             return;
         const auto published = snapshot();
@@ -133,6 +146,27 @@ class Source final {
     const std::shared_ptr<ObsOutput> output_;
 
   private:
+    void emit_completion(const SessionCompleted& event, bool current) const {
+        // Decimal strings preserve all uint64/size_t values across libobs and Lua.
+        const auto token = std::to_string(event.final_token);
+        const auto completed = std::to_string(event.completed_items);
+        const auto unverified = std::to_string(event.unverified_completed_items);
+        calldata_t params{};
+        calldata_set_ptr(&params, "source", parent_);
+        calldata_set_string(&params, "final_token", token.c_str());
+        calldata_set_string(&params, "reason",
+                            event.reason == CompletionReason::item_limit ? "item_limit"
+                                                                         : "traversal_exhausted");
+        calldata_set_string(&params, "completed_items", completed.c_str());
+        calldata_set_string(&params, "unverified_completed_items", unverified.c_str());
+        calldata_set_bool(&params, "source_active", event.source_active);
+        calldata_set_bool(&params, "streaming_established", event.streaming_established);
+        calldata_set_bool(&params, "current", current);
+        // Synchronous host callbacks on the video thread, no application locks held.
+        signal_handler_signal(obs_get_signal_handler(), completion_signal, &params);
+        calldata_free(&params);
+    }
+
     std::shared_ptr<ControllerRuntime> runtime_;
     obs_source_t* parent_;
     std::shared_ptr<EditorRegistry> registry_;
@@ -287,6 +321,8 @@ void register_source(const std::shared_ptr<EditorRegistry>& registry) {
 
 bool obs_module_load() {
     try {
+        if (!signal_handler_add(obs_get_signal_handler(), playlist::obs::completion_signal_decl))
+            throw std::runtime_error("Playlist completion signal registration failed");
         auto registry = std::make_shared<playlist::obs::EditorRegistry>();
         playlist::obs::register_source(registry);
 #ifdef PLAYLIST_OBS_QT_EDITOR

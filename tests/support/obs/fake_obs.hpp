@@ -33,6 +33,7 @@ struct Source {
     std::vector<int64_t> seeks;
     int stop_requests = 0;
     int media_started_signals = 0;
+    int media_ended_signals = 0;
     int releases = 0;
     bool subscribed_before_update = false;
     bool disconnected_before_release = false;

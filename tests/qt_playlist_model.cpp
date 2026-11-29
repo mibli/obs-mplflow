@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPersistentModelIndex>
+#include <QPushButton>
 #include <QSlider>
 #include <QTimer>
 #include <QTreeView>
@@ -109,6 +110,39 @@ void host_window_contract() {
         QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
     check(!editor->isVisible(), "Detached editor closes without retaining runtime");
 }
+void host_action_controls_contract() {
+    // Contract: a host-supplied action editor and Defaults handler are optional
+    // callbacks, not commands or OBS dependencies in the shared Qt manager.
+    auto runtime = std::make_shared<ControllerRuntime>(std::make_unique<PlaybackController>(
+        std::make_shared<const Playlist>(), std::make_unique<MockPlayer>()));
+    qt::WindowOptions options;
+    options.embedded_transport = true;
+    QWidget* callback_parent = nullptr;
+    int resets = 0;
+    options.edit_completion_action = [&](QWidget* parent) { callback_parent = parent; };
+    options.reset_completion_action = [&] { ++resets; };
+    auto editor = qt::make_playlist_window(runtime, options);
+    QPushButton* completion = nullptr;
+    QPushButton* defaults = nullptr;
+    for (auto* button : editor->findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("Completion action…"))
+            completion = button;
+        if (button->text() == QStringLiteral("Defaults"))
+            defaults = button;
+    }
+    check(completion && defaults, "Host editor exposes action and reset controls");
+    completion->click();
+    check(callback_parent == editor.get(), "Host owns the action editor and receives its parent");
+    defaults->click();
+    check(resets == 1, "Defaults disables the host rule via the supplied callback");
+
+    options.edit_completion_action = {};
+    options.reset_completion_action = {};
+    auto standalone = qt::make_playlist_window(runtime, options);
+    for (auto* button : standalone->findChildren<QPushButton*>())
+        check(button->text() != QStringLiteral("Completion action…"),
+              "No host-only action without callback");
+}
 void lifecycle_settings_contract() {
     // Contract: Reactivation is disabled only for non-reactivating visibility
     // choices, its value is retained, and speed warnings never clamp a positive
@@ -170,6 +204,7 @@ int main(int argc, char** argv) {
     try {
         model_contract();
         host_window_contract();
+        host_action_controls_contract();
         lifecycle_settings_contract();
         std::cout << "Qt model contract passed\n";
     } catch (const std::exception& e) {

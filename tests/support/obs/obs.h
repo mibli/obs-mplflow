@@ -5,6 +5,9 @@
 // replacement or proof that the real libobs target compiles or works.
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <string>
+#include <variant>
 
 struct obs_source;
 using obs_source_t = obs_source;
@@ -12,7 +15,9 @@ struct obs_data;
 using obs_data_t = obs_data;
 struct signal_handler;
 using signal_handler_t = signal_handler;
-struct calldata;
+struct calldata {
+    std::map<std::string, std::variant<void*, std::string, bool>> values;
+};
 using calldata_t = calldata;
 struct audio_output;
 using audio_t = audio_output;
@@ -64,12 +69,23 @@ void obs_remove_tick_callback(void (*tick)(void*, float), void* param);
 uint32_t obs_get_source_output_flags(const char* id);
 obs_data_t* obs_data_create();
 void obs_data_release(obs_data_t* data);
+bool obs_data_get_bool(obs_data_t* data, const char* name);
 void obs_data_set_bool(obs_data_t* data, const char* name, bool value);
 void obs_data_set_int(obs_data_t* data, const char* name, long long value);
 void obs_data_set_string(obs_data_t* data, const char* name, const char* value);
 obs_source_t* obs_source_create_private(const char* id, const char* name, obs_data_t* settings);
 void obs_source_release(obs_source_t* source);
 bool obs_obj_invalid(void* obj);
+signal_handler_t* obs_get_signal_handler();
+bool signal_handler_add(signal_handler_t* handler, const char* declaration);
+void signal_handler_signal(signal_handler_t* handler, const char* signal, calldata_t* params);
+void calldata_set_ptr(calldata_t* params, const char* name, void* value);
+void calldata_set_string(calldata_t* params, const char* name, const char* value);
+void calldata_set_bool(calldata_t* params, const char* name, bool value);
+void calldata_free(calldata_t* params);
+void* calldata_ptr(const calldata_t* params, const char* name);
+const char* calldata_string(const calldata_t* params, const char* name);
+bool calldata_bool(const calldata_t* params, const char* name);
 signal_handler_t* obs_source_get_signal_handler(const obs_source_t* source);
 void signal_handler_connect(signal_handler_t* handler, const char* signal,
                             signal_callback_t callback, void* data);
@@ -87,6 +103,7 @@ int64_t obs_source_media_get_duration(obs_source_t* source);
 void obs_source_media_play_pause(obs_source_t* source, bool pause);
 void obs_source_media_stop(obs_source_t* source);
 void obs_source_media_started(obs_source_t* source);
+void obs_source_media_ended(obs_source_t* source);
 void obs_source_media_set_time(obs_source_t* source, int64_t position);
 void blog(int level, const char* format, ...);
 

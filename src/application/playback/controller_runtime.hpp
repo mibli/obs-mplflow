@@ -12,6 +12,7 @@ struct PublishedSnapshot {
     ControllerSnapshot state;
 };
 using PublishedState = std::shared_ptr<const PublishedSnapshot>;
+enum class CompletionDelivery { discard, queue };
 
 // Owns one controller and its execution thread. Construction transfers exclusive
 // access to the controller; external callers must not retain/use its raw pointer.
@@ -19,7 +20,9 @@ using PublishedState = std::shared_ptr<const PublishedSnapshot>;
 // before destroying the runtime. No callbacks are invoked on reader threads.
 class ControllerRuntime final {
   public:
-    explicit ControllerRuntime(std::unique_ptr<PlaybackController> controller);
+    explicit ControllerRuntime(
+        std::unique_ptr<PlaybackController> controller,
+        CompletionDelivery completion_delivery = CompletionDelivery::discard);
     ~ControllerRuntime();
     ControllerRuntime(const ControllerRuntime&) = delete;
     ControllerRuntime& operator=(const ControllerRuntime&) = delete;
@@ -35,6 +38,9 @@ class ControllerRuntime final {
     [[nodiscard]] PublishedState wait_for_change(const PublishedState& previous,
                                                  Milliseconds timeout) const;
     [[nodiscard]] std::exception_ptr failure() const;
+    // Single designated consumer; FIFO, destructive drain. Queue only when opted in.
+    // A completion and its snapshot are committed under the same publication lock.
+    [[nodiscard]] std::deque<SessionCompleted> take_completions();
 
   private:
     void run(std::stop_token stop) noexcept;
@@ -42,6 +48,8 @@ class ControllerRuntime final {
     mutable std::mutex publication_mutex_;
     mutable std::condition_variable publication_ready_;
     PublishedState published_;
+    const CompletionDelivery completion_delivery_;
+    std::deque<SessionCompleted> completions_;
     std::exception_ptr failure_;
     bool closed_ = false;
     std::uint64_t last_fence_ = 0;

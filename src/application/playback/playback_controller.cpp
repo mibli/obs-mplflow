@@ -139,7 +139,8 @@ ControllerSnapshot PlaybackController::snapshot() const {
             completed_fence_,
             unverified_end_policy_,
             unverified_completed_items_,
-            configuration_revision_};
+            configuration_revision_,
+            last_completion_};
 }
 
 PlaybackTiming PlaybackController::timing() const {
@@ -571,7 +572,11 @@ void PlaybackController::set_policy(PlaybackPolicy policy) {
     policy_error_.clear();
 }
 
-void PlaybackController::complete() {
+void PlaybackController::complete(CompletionReason reason) {
+    // Only advance after an accepted end calls this, while the final token is live.
+    last_completion_ = SessionCompleted{token_.value(),   reason,
+                                        completed_items_, unverified_completed_items_,
+                                        source_active_,   streaming_established_};
     cancel_automatic_intent();
     token_.reset();
     failure_candidates_.reset();
@@ -595,7 +600,7 @@ void PlaybackController::advance(AdvanceReason reason) {
                 ++unverified_completed_items_;
         }
         if (policy_.item_limit && completed_items_ >= *policy_.item_limit) {
-            complete();
+            complete(CompletionReason::item_limit);
             return;
         }
     }
@@ -609,7 +614,7 @@ void PlaybackController::advance(AdvanceReason reason) {
     if (id) {
         load(*id);
     } else if (completed) {
-        complete();
+        complete(CompletionReason::traversal_exhausted);
     } else {
         stop(SessionState::stopped);
     }

@@ -138,6 +138,67 @@ void discovery_wakes_runtime() {
     await(runtime, [](const auto& s) { return s.token.has_value(); });
 }
 
+class ImmediateEndPlayer final : public Player {
+  public:
+    void set_event_sink(EventSink sink) override {
+        sink_ = std::move(sink);
+    }
+    void load(LoadRequest request) override {
+        sink_({request.token, StateChanged{PlayerStatus{PlayerState::ended}}});
+        // Duplicate notification from the same attempt must not duplicate the fact.
+        sink_({request.token, StateChanged{PlayerStatus{PlayerState::ended}}});
+    }
+    void pause() override {
+    }
+    void resume() override {
+    }
+    void stop() override {
+    }
+    void seek(Milliseconds) override {
+    }
+    PlayerStatus status() const override {
+        return {};
+    }
+
+  private:
+    EventSink sink_;
+};
+
+void completion_delivery() {
+    // Contract: an opt-in single consumer receives every committed completion
+    // exactly once, in order, even when subsequent commands supersede its
+    // snapshot before the consumer drains the FIFO. Preview need not queue.
+    const auto make = [] {
+        return std::make_unique<PlaybackController>(
+            std::make_shared<const Playlist>(
+                std::vector<Entry>{MediaItem{1, LocalFile{"a.mp3"}, {}}}),
+            std::make_unique<ImmediateEndPlayer>());
+    };
+    ControllerRuntime runtime(make(), CompletionDelivery::queue);
+    check(runtime.take_completions().empty(), "No historical event at construction");
+    check(runtime.post(Start{}), "Start accepted");
+    const auto first = await(runtime, [](const auto& s) { return s.last_completion.has_value(); });
+    const auto first_event = *first->state.last_completion;
+    check(runtime.post(Start{}), "Second start accepted");
+    const auto second = await(runtime, [&](const auto& s) {
+        return s.last_completion && s.last_completion != first_event;
+    });
+    check(runtime.post(Stop{}), "Stop supersedes second terminal snapshot");
+    await(runtime, [](const auto& s) { return s.session == SessionState::stopped; });
+    const auto events = runtime.take_completions();
+    check(events == std::deque<SessionCompleted>{first_event, *second->state.last_completion},
+          "Both historical facts survive newer publications in FIFO order");
+    const auto fence = runtime.post_fence();
+    check(fence.has_value(), "Fence accepted");
+    await(runtime, [&](const auto& s) { return s.completed_fence >= *fence; });
+    check(runtime.take_completions().empty(), "Duplicate EOF, stop and fences never replay facts");
+
+    ControllerRuntime preview(make());
+    check(preview.post(Start{}), "Preview starts");
+    await(preview, [](const auto& s) { return s.last_completion.has_value(); });
+    check(preview.take_completions().empty(), "Default runtime retains no unread event queue");
+}
+
 void idle_shutdown() {
     // Contract: stop-aware waiting exits even when there are no queued messages.
     auto controller = make_controller();
@@ -257,11 +318,12 @@ int main() {
         concurrent_producers();
         discovery_wakes_runtime();
         idle_shutdown();
+        completion_delivery();
         execution_failure();
         fence_acknowledges_prior_commands();
         detachable_editor_access();
         expired_editor_access();
-        std::cout << "Eight runtime contracts passed\n";
+        std::cout << "Nine runtime contracts passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -115,6 +115,70 @@ void start_and_natural_completion() {
     check(f.controller.snapshot().current == 1, "New session starts from first item");
 }
 
+void completion_notification_contract() {
+    // Contract: publish one immutable completion fact per accepted terminal
+    // session, with the final token, reason, counts and environmental facts.
+    // Intermediate EOF, timing estimates, manual navigation and failure do not
+    // produce a completion. Later sessions never overwrite a historical fact
+    // until another actual completion occurs.
+    Fixture f{false, UnverifiedEndPolicy::accept};
+    f.command(SetStreamingEstablished{true});
+    f.command(SetSourceActive{true});
+    f.player->ready(10s, true);
+    f.player->advance(10s);
+    f.drain();
+    check(!f.controller.snapshot().last_completion, "Final position is not a completion event");
+    f.player->finish();
+    f.drain();
+    check(!f.controller.snapshot().last_completion,
+          "An intermediate EOF is not session completion");
+    const auto token = *f.controller.snapshot().token;
+    f.player->ready(10s, true);
+    f.player->deliver_delayed({token, StateChanged{PlayerStatus{PlayerState::ended_unverified}}});
+    f.player->deliver_delayed({token, StateChanged{PlayerStatus{PlayerState::ended_unverified}}});
+    f.drain();
+    const SessionCompleted exhausted{token, CompletionReason::traversal_exhausted, 2, 1, true,
+                                     true};
+    check(f.controller.snapshot().last_completion == exhausted,
+          "Exhaustion records exact final token and full provenance once");
+
+    f.command(Stop{});
+    f.command(SetSourceActive{false});
+    f.command(SetStreamingEstablished{false});
+    f.command(SetPlaybackPolicy{{false, true, 1}});
+    f.start();
+    const auto restarted = *f.controller.snapshot().token;
+    check(f.controller.snapshot().last_completion == exhausted,
+          "A new session retains the old fact for readers without replaying it");
+    f.player->deliver_delayed({token, StateChanged{PlayerStatus{PlayerState::ended}}});
+    f.drain();
+    check(f.controller.snapshot().last_completion == exhausted,
+          "Obsolete EOF does not replace fact");
+    f.player->finish();
+    f.drain();
+    const SessionCompleted limited{restarted, CompletionReason::item_limit, 1, 0, false, false};
+    check(f.controller.snapshot().last_completion == limited,
+          "New limit completion has a new token and captures off-scene facts");
+
+    Fixture noncompletion;
+    noncompletion.start();
+    noncompletion.command(Next{});
+    noncompletion.command(Next{});
+    check(!noncompletion.controller.snapshot().last_completion,
+          "Manual exhaustion is not completion");
+    noncompletion.start();
+    noncompletion.player->fail("first failure");
+    noncompletion.drain();
+    noncompletion.player->fail("last failure");
+    noncompletion.drain();
+    check(noncompletion.controller.snapshot().session == SessionState::failed &&
+              !noncompletion.controller.snapshot().last_completion,
+          "Failure exhaustion produces no completion event");
+    noncompletion.start();
+    noncompletion.command(Stop{});
+    check(!noncompletion.controller.snapshot().last_completion, "Explicit stop does not complete");
+}
+
 void stop_and_stale_events() {
     // Contract: stopping retires the token before backend calls; late EOF cannot advance.
     Fixture f;
@@ -1460,6 +1524,8 @@ int main() {
         {"Refresh, invalid edits and empty playlist behavior", refresh_and_invalid_edits},
         {"Restored identity allocator respects high-water mark", restored_allocator},
         {"Natural playback advances and completes exactly once", start_and_natural_completion},
+        {"Session completion is an immutable reason-bearing fact",
+         completion_notification_contract},
         {"Accepted unverified completions retain session provenance",
          unverified_completion_provenance},
         {"Default rejection of unverified ends has bounded failure recovery",

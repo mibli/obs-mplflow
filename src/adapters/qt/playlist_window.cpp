@@ -150,6 +150,11 @@ class PlaylistWindow final : public QWidget {
         action(footer, "Defaults", [this] { reset_settings(); });
         if (options_.export_configuration)
             action(footer, "Export configuration…", [this] { export_configuration(); });
+        if (options_.edit_completion_action)
+            action(footer, "Completion action…", [this] {
+                ModalScope modal(*this);
+                options_.edit_completion_action(this);
+            });
         footer->addStretch();
         action(footer, "OK", [this] {
             if (options_.embedded_transport)
@@ -258,6 +263,8 @@ class PlaylistWindow final : public QWidget {
         lifecycle_settings();
         player_settings();
         post_setting(SetRefreshPolicy{{false}});
+        if (options_.reset_completion_action)
+            options_.reset_completion_action();
     }
 
     void create_transport() {

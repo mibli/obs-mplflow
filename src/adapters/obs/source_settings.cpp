@@ -19,4 +19,14 @@ void write_configuration(obs_data_t* data, const playback::ControllerSnapshot& s
     obs_data_set_string(data, configuration_key, json.c_str());
 }
 
+CompletionAction read_completion_action(obs_data_t* data) {
+    return {obs_data_get_string(data, "playlist_completion_target"),
+            obs_data_get_bool(data, "playlist_completion_accept_unverified")};
+}
+
+void write_completion_action(obs_data_t* data, const CompletionAction& action) {
+    obs_data_set_string(data, "playlist_completion_target", action.target_scene.c_str());
+    obs_data_set_bool(data, "playlist_completion_accept_unverified", action.accept_unverified);
+}
+
 } // namespace playlist::obs
