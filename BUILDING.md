@@ -113,3 +113,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory tests/fixtures
 ```
 
 Keep the server running during the test and add `http://127.0.0.1:8765/tagged.flac` as a URL. The short synthetic fixture should finish under acceptance mode; follow it with a local track. For pause/stop, use a longer trusted media file served from a test-only directory, or a known direct radio stream. Check an unreachable URL (e.g. a nonexistent path on the test server), seek rejection, manual stop/skip, source removal while opening/playing, and restoration across OBS restart. For a live stream, also test network interruption and confirm that ambiguous endings follow the configured policy. Use trusted HTTPS media separately to exercise TLS support. No network services are required for CTest; this is an optional live-host check.
+
+## Release preparation
+
+See [release checklist and readiness review](docs/RELEASING.md) before publishing
+new tags or AUR metadata.

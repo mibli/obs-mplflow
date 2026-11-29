@@ -14,13 +14,15 @@ Use `obs_source_get_proc_handler(source)` and call `mplflow_get_snapshot` with
 an allocated `calldata_t`. There are no input fields. Check both the boolean
 result of `proc_handler_call` (procedure found) and `valid` (data produced).
 Check `api_version` before interpreting the fields. All fields below are output
-parameters. Example in Lua:
+parameters. Example in Lua, given a selected source UUID:
 
 ```lua
 local obs = obslua
-local source = obs.obs_get_source_by_name("Intro music")
+local source_uuid = "your-selected-source-uuid"
+local source = obs.obs_get_source_by_uuid(source_uuid)
 if source ~= nil then
-    if obs.obs_source_get_id(source) == "obs_mplflow_source" then
+    if not obs.obs_source_removed(source)
+        and obs.obs_source_get_id(source) == "obs_mplflow_source" then
         local cd = obs.calldata_create()
         local handler = obs.obs_source_get_proc_handler(source)
         if obs.proc_handler_call(handler, "mplflow_get_snapshot", cd)
@@ -80,6 +82,9 @@ fence, discovery or the GUI. A procedure handler is borrowed from a live source;
 keep a strong source reference for the entire call, release after use, and never
 cache the handler past that reference or query a destroying source. The procedure
 is synchronous on the caller's thread. Copy strings before freeing calldata.
+
+The UUID is the OBS source identity, not a playlist item ID or playback token.
+Use `obs_source_get_uuid(source)` to obtain it from a selected source.
 
 ## Notifications
 
@@ -171,13 +176,39 @@ successful native call as acknowledged execution; query the next publication.
 1. Add two OBS text sources, e.g. `Now Playing` and `Countdown`, with file reading
    disabled. They can be used in any scene.
 2. Open **Tools → Scripts**, add [`examples/mplflow-overlay.lua`](../examples/mplflow-overlay.lua)
-   from this repository and enter your MPLFlow source name and the two distinct
-   text source names. Leave either output name empty to disable it.
+   from this repository and select your MPLFlow source and two distinct text
+   sources from the dropdowns. Select **None** for either output to disable
+   further writes to it.
 3. Start playback. The script samples every 250 ms, formats the synchronized
    session clock and updates text only when it changes. It clears the track on
    missing/failed source or empty token, and displays `--:--` or `Unlimited`
-   rather than inventing a finite countdown. If you rename a configured source,
-   update the script setting. The script uses no persistent source references.
+   rather than inventing a finite countdown.
+4. Use **Refresh source lists** after adding, renaming or deleting sources.
+   Choices are filtered by source type, sorted by name and stored as UUIDs.
+   Renaming a source does not require selecting it again. A missing selection
+   remains unavailable until its UUID returns or you select another source;
+   a same-named replacement is not automatically bound. The script skips writes
+   to unavailable or removed outputs. Returning to a collection with the same
+   UUIDs restores the binding without retaining OBS source references.
+
+If upgrading the v34 example, select the three sources once in the new dropdowns.
+The old name-based script settings are not migrated. This does not affect the
+MPLFlow source configuration or API version.
+
+### Convenience helpers
+
+The example's `convenience_*` functions are ordinary local Lua functions, not
+additional plugin endpoints. `convenience_collect_choices` enumerates sources
+once, copies UUID/name pairs and releases the reference-incremented list with
+`source_list_release`. `convenience_fill_dropdown` uses the name as the label
+and the UUID as the stored string. `convenience_get_source` obtains a fresh
+strong reference using `obs_get_source_by_uuid`, rejects removed or wrong-type
+sources, and returns it for the caller to release. Enumeration is only needed
+when building or refreshing the properties, never on every overlay tick.
+The snapshot query, display formatting and native transport remain independent
+of the selection UI. See the [OBS scripting reference](https://docs.obsproject.com/scripting)
+and [properties API](https://docs.obsproject.com/reference-properties) for these
+standard Lua bindings.
 
 The example is intentionally not installed by the minimal Linux package. It is
 available from the repository. It does not perform scene switching; built-in

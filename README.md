@@ -35,7 +35,8 @@ Choose **Add → URL…** and enter a direct `http://` or `https://` media addre
 ## Scripting
 
 Use the [example overlay](examples/mplflow-overlay.lua) to display current track
-and remaining session time in ordinary OBS text sources. See the [API guide](docs/SCRIPTING.md)
+and remaining session time in ordinary OBS text sources. Select sources by
+name in dropdowns; UUID-backed selections survive renames. See the [API guide](docs/SCRIPTING.md)
 for setup, snapshot fields, notifications and native transport controls.
 
 ## Installation
@@ -56,4 +57,4 @@ Build and install with CMake or the Arch Linux package recipe using [BUILDING.md
 
 ## Development and credits
 
-See [design](docs/DESIGN.md), [contracts](docs/CONTRACTS.md) and [OBS backend](docs/OBS_BACKEND.md). Inspired by Media Playlist Source for OBS Studio by CodeYan01; MPLFlow is an independent implementation written from scratch. Licensed under GPL-3.0-or-later; see [LICENSE](LICENSE).
+See [design](docs/DESIGN.md), [contracts](docs/CONTRACTS.md) and [OBS backend](docs/OBS_BACKEND.md). Inspired by [Media Playlist Source for OBS Studio](https://github.com/CodeYan01/media-playlist-source) by CodeYan01; MPLFlow is an independent implementation written from scratch. Licensed under GPL-3.0-or-later; see [LICENSE](LICENSE).

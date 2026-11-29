@@ -13,8 +13,8 @@ new tag, rather than rewriting the existing tag.
 On Arch, install `base-devel` and `curl`, then run as a normal user:
 
 ```sh
-# Example after publishing v0.0.34 (use the actual release version).
-./packaging/aur/prepare-release.sh 0.0.34 ../obs-mplflow-aur
+# Example after publishing v0.1.0 (use the actual release version).
+./packaging/aur/prepare-release.sh 0.1.0 ../obs-mplflow-aur
 cd ../obs-mplflow-aur
 makepkg --verifysource
 makepkg -si
