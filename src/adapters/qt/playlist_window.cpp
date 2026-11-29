@@ -118,12 +118,19 @@ class PlaylistWindow final : public QWidget {
             "Counts accepted track completions; manual skips and explicit failures do not count.");
         form->addRow("Completed track limit", limit_);
         visibility_ = new QComboBox(settings);
-        visibility_->addItems({"Continue playback", "Pause when inactive",
-                               "Stop when inactive; restart when active"});
+        visibility_->setObjectName("visibilityBehavior");
+        visibility_->addItems({"Stop when inactive; reactivate when active",
+                               "Pause when inactive; reactivate when active", "Continue playback",
+                               "Stop when inactive"});
         form->addRow("Visibility behavior", visibility_);
-        restart_ = new QComboBox(settings);
-        restart_->addItems({"Play first file in playlist", "Restart current file"});
-        form->addRow("Restart behavior", restart_);
+        reactivation_ = new QComboBox(settings);
+        reactivation_->setObjectName("reactivationBehavior");
+        reactivation_->addItems({"Play first file in playlist", "Restart current file",
+                                 "Play next file", "Resume current file"});
+        reactivation_->setToolTip("Resume keeps the paused attempt; a stopped file restarts. "
+                                  "Next follows the configured traversal and loop setting.");
+        form->addRow("Reactivation behavior", reactivation_);
+        reactivation_label_ = form->labelForField(reactivation_);
         require_streaming_ =
             new QCheckBox("Require established stream for automatic playback", settings);
         form->addRow(require_streaming_);
@@ -134,6 +141,7 @@ class PlaylistWindow final : public QWidget {
         refresh_playback_ = new QCheckBox("Refresh directories during playback", settings);
         form->addRow(refresh_playback_);
         speed_ = new QLineEdit("100", settings);
+        speed_->setObjectName("playbackSpeed");
         form->addRow("Playback speed % (next load)", speed_);
         hardware_->setToolTip("Applies to the next load");
         close_inactive_->setToolTip("Applies to the next load");
@@ -166,10 +174,12 @@ class PlaylistWindow final : public QWidget {
         connect(limit_, &QLineEdit::editingFinished, this, [this] { playback_settings(); });
         connect(visibility_, &QComboBox::currentIndexChanged, this,
                 [this] { lifecycle_settings(); });
-        connect(restart_, &QComboBox::currentIndexChanged, this, [this] { lifecycle_settings(); });
+        connect(reactivation_, &QComboBox::currentIndexChanged, this,
+                [this] { lifecycle_settings(); });
         connect(require_streaming_, &QCheckBox::toggled, this, [this] { lifecycle_settings(); });
         connect(hardware_, &QCheckBox::toggled, this, [this] { player_settings(); });
         connect(close_inactive_, &QCheckBox::toggled, this, [this] { player_settings(); });
+        connect(speed_, &QLineEdit::textChanged, this, [this] { update_speed_warning(); });
         connect(speed_, &QLineEdit::editingFinished, this, [this] { player_settings(); });
         connect(refresh_playback_, &QCheckBox::toggled, this,
                 [this](bool value) { post_setting(SetRefreshPolicy{{value}}); });
@@ -231,15 +241,15 @@ class PlaylistWindow final : public QWidget {
     }
 
     void reset_settings() {
-        const QSignalBlocker a(loop_), b(shuffle_), c(limit_), d(visibility_), e(restart_),
+        const QSignalBlocker a(loop_), b(shuffle_), c(limit_), d(visibility_), e(reactivation_),
             f(require_streaming_), g(hardware_), h(close_inactive_), i(speed_),
             j(refresh_playback_);
         limit_->clear();
         require_streaming_->setChecked(false);
         loop_->setChecked(false);
         shuffle_->setChecked(false);
-        visibility_->setCurrentIndex(0);
-        restart_->setCurrentIndex(0);
+        visibility_->setCurrentIndex(static_cast<int>(LifecyclePolicy{}.visibility));
+        reactivation_->setCurrentIndex(static_cast<int>(LifecyclePolicy{}.reactivation));
         hardware_->setChecked(false);
         close_inactive_->setChecked(false);
         refresh_playback_->setChecked(false);
@@ -373,7 +383,7 @@ class PlaylistWindow final : public QWidget {
             status_->setText("Controller unavailable");
     }
     void sync_settings(const ControllerSnapshot& state) {
-        const QSignalBlocker a(loop_), b(shuffle_), c(limit_), d(visibility_), e(restart_),
+        const QSignalBlocker a(loop_), b(shuffle_), c(limit_), d(visibility_), e(reactivation_),
             f(require_streaming_), g(hardware_), h(close_inactive_), i(speed_),
             j(refresh_playback_);
         loop_->setChecked(state.policy.loop);
@@ -384,13 +394,15 @@ class PlaylistWindow final : public QWidget {
         if (!limit_->isModified() && limit_->text() != limit)
             limit_->setText(limit);
         visibility_->setCurrentIndex(static_cast<int>(state.lifecycle.visibility));
-        restart_->setCurrentIndex(static_cast<int>(state.lifecycle.restart));
+        reactivation_->setCurrentIndex(static_cast<int>(state.lifecycle.reactivation));
+        update_reactivation_enabled();
         require_streaming_->setChecked(state.lifecycle.require_streaming);
         hardware_->setChecked(state.player_options.hardware_decoding);
         close_inactive_->setChecked(state.player_options.close_when_inactive);
         const auto speed = QString::number(state.player_options.speed_percent);
         if (!speed_->isModified() && speed_->text() != speed)
             speed_->setText(speed);
+        update_speed_warning();
         refresh_playback_->setChecked(state.refresh_policy.on_track_change);
     }
     void post_setting(Command command) {
@@ -416,13 +428,36 @@ class PlaylistWindow final : public QWidget {
             {shuffle_->isChecked(), loop_->isChecked(),
              limit ? std::optional<std::size_t>{static_cast<std::size_t>(limit)} : std::nullopt}});
     }
+    void update_reactivation_enabled() {
+        const bool enabled =
+            reactivates(static_cast<VisibilityBehavior>(visibility_->currentIndex()));
+        reactivation_->setEnabled(enabled);
+        reactivation_label_->setEnabled(enabled);
+    }
     void lifecycle_settings() {
+        update_reactivation_enabled();
         post_setting(
             SetLifecyclePolicy{{static_cast<VisibilityBehavior>(visibility_->currentIndex()),
-                                static_cast<RestartBehavior>(restart_->currentIndex()),
+                                static_cast<ReactivationBehavior>(reactivation_->currentIndex()),
                                 require_streaming_->isChecked()}});
     }
+    void update_speed_warning() {
+        bool ok = false;
+        const auto text = speed_->text().trimmed();
+        const auto speed = text.toUInt(&ok);
+        const bool positive = ok && speed != 0 && !text.startsWith('-');
+        // Presentation-only advice for OBS Media Source, not a Player-port limit.
+        const bool supported = positive && speed <= 200;
+        const auto style = supported ? QString{} : QStringLiteral("QLineEdit { color: #e53935; }");
+        if (speed_->styleSheet() != style)
+            speed_->setStyleSheet(style);
+        speed_->setToolTip(!positive   ? "Invalid playback speed; enter a positive percentage"
+                           : supported ? "Applies to the next load (OBS range: 1–200%)"
+                                       : "OBS supports 1–200%. This value is saved but OBS "
+                                         "playback may fail on the next load.");
+    }
     void player_settings() {
+        update_speed_warning();
         bool ok = false;
         const auto speed = speed_->text().trimmed().toUInt(&ok);
         if (!ok || !speed || speed_->text().trimmed().startsWith('-')) {
@@ -431,7 +466,6 @@ class PlaylistWindow final : public QWidget {
             return;
         }
         speed_->setModified(false);
-        speed_->setToolTip(QString{});
         post_setting(
             SetPlayerOptions{{hardware_->isChecked(), close_inactive_->isChecked(), speed}});
     }
@@ -692,7 +726,8 @@ class PlaylistWindow final : public QWidget {
     QCheckBox* loop_ = nullptr;
     QCheckBox* shuffle_ = nullptr;
     QComboBox* visibility_ = nullptr;
-    QComboBox* restart_ = nullptr;
+    QComboBox* reactivation_ = nullptr;
+    QWidget* reactivation_label_ = nullptr;
     QCheckBox* hardware_ = nullptr;
     QCheckBox* close_inactive_ = nullptr;
     QCheckBox* refresh_playback_ = nullptr;

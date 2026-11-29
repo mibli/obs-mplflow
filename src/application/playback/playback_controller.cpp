@@ -677,20 +677,19 @@ void PlaybackController::fail(std::string error) {
 }
 
 void PlaybackController::cancel_automatic_intent() {
+    initial_start_available_ = false;
+    reactivation_armed_ = false;
     activation_pending_ = false;
     paused_by_visibility_ = false;
     manual_pause_ = false;
 }
 
-void PlaybackController::start_session() {
-    if (session_ == SessionState::active) {
-        return;
-    }
-    reset_session();
+void PlaybackController::start_from_selection() {
+    // Initial/manual starts retain the saved selection for non-first policies.
+    // Next is meaningful only on a real reactivation, not a fresh start.
     const auto current = order_.current();
-    // Restart current preserves the traversal and selection if still resolvable.
-    // Otherwise initialize a fresh traversal using the configured shuffle policy.
-    if (lifecycle_.restart == RestartBehavior::current_item && current &&
+    if (reactivates(lifecycle_.visibility) &&
+        lifecycle_.reactivation != ReactivationBehavior::first_item && current &&
         playlist_->index_of(*current)) {
         load(*current);
         return;
@@ -700,6 +699,45 @@ void PlaybackController::start_session() {
         load(*id);
     } else {
         stop(SessionState::stopped);
+    }
+}
+
+void PlaybackController::start_session() {
+    if (session_ == SessionState::active)
+        return;
+    reset_session();
+    start_from_selection();
+}
+
+void PlaybackController::release_visibility_pause() {
+    if (paused_by_visibility_ && token_) {
+        paused_by_visibility_ = false;
+        player_->resume();
+    }
+}
+
+void PlaybackController::reactivate_session() {
+    if (manual_pause_)
+        return;
+    if (lifecycle_.reactivation == ReactivationBehavior::resume_item && paused_by_visibility_ &&
+        token_) {
+        // Unpause the exact same attempt: position, history and counters survive.
+        release_visibility_pause();
+        return;
+    }
+    paused_by_visibility_ = false;
+    if (session_ != SessionState::active)
+        reset_session();
+    else
+        failure_candidates_.reset();
+
+    // Non-resume actions are navigation boundaries. A still-active paused
+    // session retains completion accounting; a visibility-stopped one starts anew.
+    if (lifecycle_.reactivation == ReactivationBehavior::next_item) {
+        advance(AdvanceReason::manual);
+    } else {
+        commit_boundary_scans(true);
+        start_from_selection();
     }
 }
 
@@ -720,43 +758,95 @@ void PlaybackController::reevaluate_activation() {
     if (session_ != SessionState::active && has_pending_scan())
         return;
     activation_pending_ = false;
-    if (session_ == SessionState::active) {
-        if (paused_by_visibility_ && token_) {
-            paused_by_visibility_ = false;
-            player_->resume();
-        }
+    const bool initial = initial_start_available_;
+    // An empty newly-created source has not used its initial start. A later
+    // activation can start it after configuration, without autoplaying on edits.
+    if (initial && ids_.empty())
         return;
+    initial_start_available_ = false;
+    reactivation_armed_ = false;
+    if (initial)
+        start_session();
+    else
+        reactivate_session();
+}
+
+void PlaybackController::apply_inactive_policy() {
+    switch (lifecycle_.visibility) {
+    case VisibilityBehavior::continue_playback:
+        // An explicit switch to Continue removes a prior automatic pause,
+        // without starting a stopped decoder or overriding a manual pause.
+        reactivation_armed_ = false;
+        release_visibility_pause();
+        break;
+    case VisibilityBehavior::pause_and_reactivate:
+        if (session_ == SessionState::active && token_ && !manual_pause_) {
+            reactivation_armed_ = true;
+            if (!paused_by_visibility_) {
+                paused_by_visibility_ = true;
+                player_->pause();
+            }
+        }
+        break;
+    case VisibilityBehavior::stop_and_reactivate:
+    case VisibilityBehavior::stop_when_inactive:
+        if (session_ == SessionState::active) {
+            const bool reactivate = reactivates(lifecycle_.visibility) && !manual_pause_;
+            stop(SessionState::stopped);
+            reactivation_armed_ = reactivate;
+        } else if (!reactivates(lifecycle_.visibility)) {
+            reactivation_armed_ = false;
+        }
+        break;
     }
-    start_session();
+}
+
+void PlaybackController::set_lifecycle_policy(LifecyclePolicy policy) {
+    if (lifecycle_ == policy)
+        return;
+    const bool visibility_changed = lifecycle_.visibility != policy.visibility;
+    lifecycle_ = policy;
+    ++configuration_revision_;
+    if (visibility_changed) {
+        if (!source_active_) {
+            apply_inactive_policy();
+        } else if (!reactivates(lifecycle_.visibility)) {
+            // Cancel a gated reactivation when its visibility policy is removed.
+            // Initial activation remains independent of the visibility policy.
+            reactivation_armed_ = false;
+            activation_pending_ = activation_pending_ && initial_start_available_;
+            if (lifecycle_.visibility == VisibilityBehavior::continue_playback) {
+                release_visibility_pause();
+            } else if (paused_by_visibility_) {
+                // Stop-only has no automatic resume. Keep a gated pause as a
+                // manual hold while active; the next inactive edge will stop it.
+                paused_by_visibility_ = false;
+                manual_pause_ = true;
+            }
+        }
+    }
+    // Reactivation selection and gate edits affect an outstanding intent now,
+    // never require another visibility cycle and never invent a new start.
+    reevaluate_activation();
 }
 
 void PlaybackController::set_source_active(bool active) {
-    if (source_active_ == active) {
+    if (source_active_ == active)
         return;
-    }
     source_active_ = active;
     if (active) {
-        activation_pending_ = session_ != SessionState::active || paused_by_visibility_;
+        activation_pending_ = initial_start_available_ || reactivation_armed_;
         reevaluate_activation();
         return;
     }
     activation_pending_ = false;
-    if (session_ != SessionState::active) {
-        return;
-    }
-    switch (lifecycle_.visibility) {
-    case VisibilityBehavior::continue_playback:
-        break;
-    case VisibilityBehavior::pause_when_inactive:
-        if (!manual_pause_ && token_ && !paused_by_visibility_) {
-            paused_by_visibility_ = true;
-            player_->pause();
-        }
-        break;
-    case VisibilityBehavior::stop_when_inactive:
-        stop(SessionState::stopped);
-        break;
-    }
+    // Re-entering a scene after its playlist naturally completed (or failed)
+    // may begin a fresh session in reactivating modes, as before. A manual stop
+    // remains stopped; a terminal event while already hidden never arms itself.
+    if (reactivates(lifecycle_.visibility) &&
+        (session_ == SessionState::completed || session_ == SessionState::failed))
+        reactivation_armed_ = true;
+    apply_inactive_policy();
 }
 
 void PlaybackController::handle(const Command& command) {
@@ -785,12 +875,7 @@ void PlaybackController::handle(const Command& command) {
             } else if constexpr (std::is_same_v<T, SetRefreshPolicy>) {
                 set_refresh_policy(action.policy);
             } else if constexpr (std::is_same_v<T, SetLifecyclePolicy>) {
-                // Visibility changes apply to future edges. A gate change may
-                // release an already pending activation, but never starts one.
-                if (lifecycle_ != action.policy)
-                    ++configuration_revision_;
-                lifecycle_ = action.policy;
-                reevaluate_activation();
+                set_lifecycle_policy(action.policy);
             } else if constexpr (std::is_same_v<T, SetSourceActive>) {
                 set_source_active(action.active);
             } else if constexpr (std::is_same_v<T, SetStreamingEstablished>) {

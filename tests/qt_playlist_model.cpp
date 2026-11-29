@@ -3,6 +3,8 @@
 #include "support/mock_player.hpp"
 #include <QAbstractItemModelTester>
 #include <QApplication>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QPersistentModelIndex>
 #include <QSlider>
 #include <QTimer>
@@ -107,12 +109,68 @@ void host_window_contract() {
         QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
     check(!editor->isVisible(), "Detached editor closes without retaining runtime");
 }
+void lifecycle_settings_contract() {
+    // Contract: Reactivation is disabled only for non-reactivating visibility
+    // choices, its value is retained, and speed warnings never clamp a positive
+    // setting. Synchronous GUI events plus runtime fences avoid timer sleeps.
+    auto runtime = std::make_shared<ControllerRuntime>(std::make_unique<PlaybackController>(
+        std::make_shared<const Playlist>(), std::make_unique<MockPlayer>()));
+    qt::WindowOptions options;
+    options.embedded_transport = true;
+    auto editor = qt::make_playlist_window(runtime, options);
+    auto* visibility = editor->findChild<QComboBox*>("visibilityBehavior");
+    auto* reactivation = editor->findChild<QComboBox*>("reactivationBehavior");
+    auto* speed = editor->findChild<QLineEdit*>("playbackSpeed");
+    check(visibility && reactivation && speed, "Lifecycle and speed widgets exist");
+    check(!reactivation->isEnabled(), "Default Continue disables reactivation");
+    auto set_visibility = [&](VisibilityBehavior behavior) {
+        visibility->setCurrentIndex(static_cast<int>(behavior));
+    };
+    set_visibility(VisibilityBehavior::pause_and_reactivate);
+    check(reactivation->isEnabled(), "Pause and reactivate enables the second selector");
+    reactivation->setCurrentIndex(static_cast<int>(ReactivationBehavior::resume_item));
+    set_visibility(VisibilityBehavior::continue_playback);
+    check(!reactivation->isEnabled(), "Continue disables reactivation");
+    set_visibility(VisibilityBehavior::stop_when_inactive);
+    check(!reactivation->isEnabled(), "Stop-only disables reactivation");
+    set_visibility(VisibilityBehavior::stop_and_reactivate);
+    check(reactivation->isEnabled() &&
+              reactivation->currentIndex() == static_cast<int>(ReactivationBehavior::resume_item),
+          "Re-enabling preserves the selected reactivation action");
+
+    for (const auto* value : {"1", "200"}) {
+        speed->setText(value);
+        check(speed->styleSheet().isEmpty(), "Inclusive OBS boundaries are not warnings");
+    }
+    for (const auto* value : {"0", "-1", "201", "400"}) {
+        speed->setText(value);
+        check(!speed->styleSheet().isEmpty(), "Outside OBS range is warned immediately");
+    }
+    QMetaObject::invokeMethod(speed, "editingFinished", Qt::DirectConnection);
+    const auto fence = runtime->post_fence();
+    check(fence.has_value(), "Settings fence accepted");
+    auto published = runtime->snapshot();
+    while (published->state.completed_fence < *fence) {
+        published = runtime->wait_for_change(published, std::chrono::seconds(2));
+        check(bool(published), "Runtime acknowledges GUI settings");
+    }
+    check(published->state.lifecycle == LifecyclePolicy{VisibilityBehavior::stop_and_reactivate,
+                                                        ReactivationBehavior::resume_item} &&
+              published->state.player_options.speed_percent == 400,
+          "GUI sends remembered policy and unmodified out-of-range positive speed");
+    for (auto* timer : editor->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly))
+        QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
+    check(!speed->styleSheet().isEmpty(), "Acknowledged unsupported speed stays red");
+    speed->setText("100");
+    check(speed->styleSheet().isEmpty(), "Supported speed restores theme color");
+}
 } // namespace
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     try {
         model_contract();
         host_window_contract();
+        lifecycle_settings_contract();
         std::cout << "Qt model contract passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

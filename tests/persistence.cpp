@@ -49,7 +49,7 @@ Configuration example() {
                 MediaItem{6, LocalFile{absolute(u8"music/Żar.mp3")}, tags}}),
             100,
             {true, true, 2},
-            {VisibilityBehavior::pause_when_inactive, RestartBehavior::current_item, true},
+            {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::current_item, true},
             {true, true, 150},
             {true},
             4};
@@ -89,8 +89,9 @@ void sequential_checkpoint_order() {
     auto cfg = example();
     cfg.playback.shuffle = false;
     const std::vector<ItemId> expected{1, 3, 4, 5, 6};
-    for (const auto restart : {RestartBehavior::first_item, RestartBehavior::current_item}) {
-        cfg.lifecycle.restart = restart;
+    for (const auto restart :
+         {ReactivationBehavior::first_item, ReactivationBehavior::current_item}) {
+        cfg.lifecycle.reactivation = restart;
         auto backend = std::make_unique<MockPlayer>();
         auto controller = restore(cfg, std::move(backend));
         const auto initial = controller->snapshot();
@@ -99,7 +100,7 @@ void sequential_checkpoint_order() {
         controller->post(Start{});
         drain(*controller);
         const auto state = controller->snapshot();
-        check(state.current == (restart == RestartBehavior::first_item ? 1 : 4) &&
+        check(state.current == (restart == ReactivationBehavior::first_item ? 1 : 4) &&
                   state.order == expected,
               "Restart policy selects intended occurrence without renumbering");
     }
@@ -239,6 +240,25 @@ void roundtrip() {
     check(!restored.last_item && !restored.playback.item_limit && restored.playlist->size() == 0,
           "Empty state and null options roundtrip");
 }
+void lifecycle_policy_roundtrip() {
+    // Contract: all independent lifecycle choices round-trip, including the
+    // remembered disabled selector; OBS's speed advice does not constrain JSON.
+    auto cfg = example();
+    cfg.player.speed_percent = 400;
+    for (const auto visibility :
+         {VisibilityBehavior::stop_and_reactivate, VisibilityBehavior::pause_and_reactivate,
+          VisibilityBehavior::continue_playback, VisibilityBehavior::stop_when_inactive}) {
+        for (const auto behavior :
+             {ReactivationBehavior::first_item, ReactivationBehavior::current_item,
+              ReactivationBehavior::next_item, ReactivationBehavior::resume_item}) {
+            cfg.lifecycle = {visibility, behavior, true};
+            const auto loaded = json::deserialize(json::serialize(cfg));
+            check(loaded.lifecycle == cfg.lifecycle && loaded.player.speed_percent == 400 &&
+                      loaded.last_item == cfg.last_item,
+                  "All choices, checkpoint and positive out-of-range speed are preserved");
+        }
+    }
+}
 void malformed() {
     // Contract: Reject malformed, unsupported-schema or invalid configurations
     // instead of interpreting them as a valid empty or partially restored playlist.
@@ -264,6 +284,7 @@ void malformed() {
     change("\"item_limit\":\"2\"", "\"item_limit\":\"18446744073709551616\"");
     change("\"shuffle\":true", "\"shuffle\":1");
     change("\"visibility\":\"pause\"", "\"visibility\":\"unexpected\"");
+    change("\"restart\":\"current\"", "\"restart\":\"unexpected\"");
 }
 #endif
 } // namespace
@@ -279,6 +300,8 @@ int main() {
         {"Configuration validation and absolute path policy", validation},
 #ifdef PLAYLIST_HAVE_JSON
         {"Versioned JSON round trip and lossless 64-bit IDs", roundtrip},
+        {"All lifecycle policy combinations and out-of-range speed round trip",
+         lifecycle_policy_roundtrip},
         {"Invalid documents and versions are rejected", malformed},
 #endif
     };

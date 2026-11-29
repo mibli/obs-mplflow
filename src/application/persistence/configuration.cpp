@@ -36,18 +36,21 @@ void validate(const Configuration& configuration) {
     using namespace playback;
     switch (configuration.lifecycle.visibility) {
     case VisibilityBehavior::continue_playback:
-    case VisibilityBehavior::pause_when_inactive:
+    case VisibilityBehavior::pause_and_reactivate:
+    case VisibilityBehavior::stop_and_reactivate:
     case VisibilityBehavior::stop_when_inactive:
         break;
     default:
         throw std::invalid_argument("Invalid visibility policy");
     }
-    switch (configuration.lifecycle.restart) {
-    case RestartBehavior::first_item:
-    case RestartBehavior::current_item:
+    switch (configuration.lifecycle.reactivation) {
+    case ReactivationBehavior::first_item:
+    case ReactivationBehavior::current_item:
+    case ReactivationBehavior::next_item:
+    case ReactivationBehavior::resume_item:
         break;
     default:
-        throw std::invalid_argument("Invalid restart policy");
+        throw std::invalid_argument("Invalid reactivation policy");
     }
     const auto validate_id = [&](ItemId id) {
         require(id != 0 && id <= configuration.identity_high_water_mark,

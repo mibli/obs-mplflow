@@ -42,11 +42,20 @@ struct SetPlaybackPolicy {
     PlaybackPolicy policy;
 };
 // Environmental policies apply to automatic playback, not explicit transport.
-enum class VisibilityBehavior { continue_playback, pause_when_inactive, stop_when_inactive };
-enum class RestartBehavior { first_item, current_item };
+enum class VisibilityBehavior {
+    stop_and_reactivate,
+    pause_and_reactivate,
+    continue_playback,
+    stop_when_inactive
+};
+enum class ReactivationBehavior { first_item, current_item, next_item, resume_item };
+[[nodiscard]] constexpr bool reactivates(VisibilityBehavior visibility) noexcept {
+    return visibility == VisibilityBehavior::stop_and_reactivate ||
+           visibility == VisibilityBehavior::pause_and_reactivate;
+}
 struct LifecyclePolicy {
     VisibilityBehavior visibility = VisibilityBehavior::continue_playback;
-    RestartBehavior restart = RestartBehavior::first_item;
+    ReactivationBehavior reactivation = ReactivationBehavior::first_item;
     bool require_streaming = false;
     bool operator==(const LifecyclePolicy&) const = default;
 };
@@ -221,6 +230,11 @@ class PlaybackController final {
     void reset_session();
     void set_policy(PlaybackPolicy policy);
     void start_session();
+    void start_from_selection();
+    void reactivate_session();
+    void set_lifecycle_policy(LifecyclePolicy policy);
+    void apply_inactive_policy();
+    void release_visibility_pause();
     void set_source_active(bool active);
     void reevaluate_activation();
     [[nodiscard]] bool has_pending_scan() const;
@@ -237,6 +251,10 @@ class PlaybackController final {
     RefreshPolicy refresh_policy_;
     bool source_active_ = false;
     bool streaming_established_ = false;
+    // First automatic start is separate from reactivation of an existing session.
+    // Manual transport cancels both; a later automatic deactivation may arm a new intent.
+    bool initial_start_available_ = true;
+    bool reactivation_armed_ = false;
     bool activation_pending_ = false;
     bool paused_by_visibility_ = false;
     bool manual_pause_ = false;

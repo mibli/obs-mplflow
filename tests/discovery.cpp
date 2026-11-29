@@ -423,9 +423,10 @@ void disable_releases_waiting_activation() {
     Fixture f({DirectoryEntry{1, "/music", {}}});
     f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
     f.command(SetRefreshPolicy{{true}});
-    f.command(Start{});
+    f.command(SetLifecyclePolicy{{VisibilityBehavior::stop_and_reactivate}});
+    f.command(SetSourceActive{true});
     const auto auto_scan = f.latest_scan(1);
-    f.command(Stop{});
+    f.command(SetSourceActive{false});
     f.command(SetSourceActive{true});
     check(f.controller.snapshot().waiting_for_discovery,
           "Activation waits for pending directory work");

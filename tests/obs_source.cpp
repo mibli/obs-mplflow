@@ -52,9 +52,9 @@ auto ids(const persistence::Configuration& c) {
 //      verify stable identities, coalesced saves and streaming facts.
 //   3. Start through the native restart callback, verify decoder ownership,
 //      copied audio, delegated video and observed parent media-start signal.
-//   4. Activate/deactivate, pause/resume, seek and stop through native callbacks;
-//      restart from the editor and
-//      observe a fresh token. Retire the source while its editor access lives.
+//   4. Activate/deactivate, reconcile an off-scene policy change, reactivate
+//      the same attempt, exercise native transport and observe a fresh token
+//      on editor selection. Retire the source while its editor access lives.
 //   5. Restore the same JSON checkpoint, edit a directory, and verify that the
 //      old access remains detached and every resource is retired.
 //   6. Reject malformed JSON without silently replacing the checkpoint.
@@ -159,6 +159,26 @@ void source_contract() {
     check(access->snapshot()->state.token == first_token && decoder.releases == 0,
           "Default visibility policy continues the same attempt across host activation edges");
 
+    // Change the lifecycle policy while already inactive, without another edge.
+    const LifecyclePolicy lifecycle{VisibilityBehavior::pause_and_reactivate,
+                                    ReactivationBehavior::resume_item};
+    check(access->post(SetLifecyclePolicy{lifecycle}), "Off-scene lifecycle edit accepted");
+    pump(info, source.get(), [&] {
+        return access->snapshot()->state.paused_by_visibility && !decoder.pause_requests.empty() &&
+               decoder.pause_requests.back();
+    });
+    decoder.state = OBS_MEDIA_STATE_PAUSED;
+    pump(info, source.get(),
+         [&] { return info.media_get_state(source.get()) == OBS_MEDIA_STATE_PAUSED; });
+    info.activate(source.get());
+    pump(info, source.get(),
+         [&] { return access->snapshot()->state.source_active && !decoder.pause_requests.back(); });
+    decoder.state = OBS_MEDIA_STATE_PLAYING;
+    pump(info, source.get(),
+         [&] { return info.media_get_state(source.get()) == OBS_MEDIA_STATE_PLAYING; });
+    check(access->snapshot()->state.token == first_token && decoder.releases == 0,
+          "Visibility resume keeps the parent and private decoder attempt");
+
     info.media_play_pause(source.get(), true);
     pump(info, source.get(),
          [&] { return !decoder.pause_requests.empty() && decoder.pause_requests.back(); });
@@ -203,8 +223,9 @@ void source_contract() {
     // 5. Restore the same JSON, without retaining any earlier runtime or decoder.
     source.reset(info.create(settings.get(), parent.get()));
     check(bool(source), "Saved source restores");
-    check(ids(saved()) == ids(reordered) && !saved().playback.shuffle,
-          "JSON restores identity, order and policy");
+    check(ids(saved()) == ids(reordered) && !saved().playback.shuffle &&
+              saved().lifecycle == lifecycle,
+          "JSON restores identity, order and both lifecycle choices");
     const auto restored = registry->find(parent.get());
     check(restored != access && restored->connected() && !access->connected(),
           "Recreated source has a new access handle; old handle stays detached");

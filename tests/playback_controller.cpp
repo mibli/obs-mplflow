@@ -72,7 +72,7 @@ void committed_configuration_revisions() {
     f.command(SetPlaybackPolicy{{false, false, 0}});
     check(revision() == 1, "Repeated and invalid policy do not request save");
     f.command(SetPlayerOptions{{true, false, 120}});
-    f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_when_inactive}});
+    f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_and_reactivate}});
     f.command(SetRefreshPolicy{{true}});
     check(revision() == 4, "Each changed persisted policy requests save");
     f.command(EditCommand{MoveEntry{2, 0}});
@@ -663,7 +663,7 @@ void activation_continue_and_gate() {
     // losing the stream is not a stop command, and continue mode preserves the attempt.
     Fixture f;
     f.command(SetLifecyclePolicy{
-        {VisibilityBehavior::continue_playback, RestartBehavior::first_item, true}});
+        {VisibilityBehavior::continue_playback, ReactivationBehavior::first_item, true}});
     f.command(SetSourceActive{true});
     check(f.controller.snapshot().waiting_for_stream && !f.player->request(),
           "Active source waits without loading");
@@ -687,7 +687,7 @@ void activation_cancellation_and_manual_override() {
     // Contract: deactivation and explicit stop cancel waiting; manual commands bypass the gate.
     Fixture f;
     f.command(SetLifecyclePolicy{
-        {VisibilityBehavior::stop_when_inactive, RestartBehavior::first_item, true}});
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::first_item, true}});
     f.command(SetSourceActive{true});
     f.command(SetSourceActive{false});
     f.command(SetStreamingEstablished{true});
@@ -708,7 +708,8 @@ void activation_cancellation_and_manual_override() {
 void visibility_pause_resume() {
     // Contract: automatic pause retains the decoder and position; manual pause is not resumed.
     Fixture f;
-    f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_when_inactive}});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::resume_item}});
     f.command(SetSourceActive{true});
     f.player->ready(10s, true);
     f.player->advance(4s);
@@ -735,7 +736,7 @@ void visibility_loading_and_gated_resume() {
     // Contract: pause during loading is honored; automatic resume waits for streaming.
     Fixture f;
     f.command(SetLifecyclePolicy{
-        {VisibilityBehavior::pause_when_inactive, RestartBehavior::first_item, true}});
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::resume_item, true}});
     f.command(SetStreamingEstablished{true});
     f.command(SetSourceActive{true});
     const auto token = f.player->request()->token;
@@ -757,7 +758,7 @@ void visibility_stop_and_restart() {
     // while restart first constructs a fresh traversal and resets session accounting.
     Fixture f;
     f.command(SetLifecyclePolicy{
-        {VisibilityBehavior::stop_when_inactive, RestartBehavior::current_item}});
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::current_item}});
     f.command(SetSourceActive{true});
     f.player->ready(10s, true);
     f.player->finish();
@@ -775,8 +776,8 @@ void visibility_stop_and_restart() {
     f.drain();
     check(f.controller.snapshot().current == 2, "Late EOF cannot advance restarted item");
     f.command(SetSourceActive{false});
-    f.command(
-        SetLifecyclePolicy{{VisibilityBehavior::stop_when_inactive, RestartBehavior::first_item}});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::first_item}});
     f.command(SetSourceActive{true});
     check(f.controller.snapshot().current == 1, "First-item restart begins new traversal");
 }
@@ -786,27 +787,30 @@ void restart_removed_and_policy_change() {
     // a streaming gate releases only a pending activation, not an arbitrary stopped source.
     Fixture f;
     f.command(SetLifecyclePolicy{
-        {VisibilityBehavior::stop_when_inactive, RestartBehavior::current_item, true}});
-    f.command(Select{2});
-    f.command(Stop{});
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::current_item, true}});
+    f.command(SetSourceActive{true});
+    f.command(Select{2});              // Manual selection bypasses the closed gate.
+    f.command(SetSourceActive{false}); // Automatic stop arms reactivation.
     f.command(EditCommand{RemoveEntry{2}});
     f.command(SetSourceActive{true});
-    check(f.controller.snapshot().waiting_for_stream, "Restart is gated");
+    check(f.controller.snapshot().waiting_for_stream, "Reactivation is gated");
     f.command(SetLifecyclePolicy{
-        {VisibilityBehavior::stop_when_inactive, RestartBehavior::current_item, false}});
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::current_item, false}});
     check(f.controller.snapshot().current == 1 && f.controller.snapshot().token,
           "Removed selection falls back to first available item");
     f.command(Stop{});
+    f.command(SetSourceActive{false});
     f.command(SetSourceActive{true});
     f.command(SetLifecyclePolicy{{}});
-    check(!f.controller.snapshot().token, "Duplicate activation and policy edit do not restart");
+    check(!f.controller.snapshot().token, "Manual stop survives visibility and policy edits");
 }
 
 void visibility_pending_eof() {
     // Contract: EOF queued after deactivation must not leak playback into an inactive
     // source; a replacement load inherits the automatic pause intent.
     Fixture f;
-    f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_when_inactive}});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::resume_item}});
     f.command(SetSourceActive{true});
     f.player->ready(10s, true);
     f.drain();
@@ -819,6 +823,258 @@ void visibility_pending_eof() {
     check(f.player->status().state == PlayerState::paused, "Replacement inherits pause intent");
     f.command(SetSourceActive{true});
     check(f.player->status().state == PlayerState::playing, "Activation resumes replacement");
+}
+
+void visibility_reactivation_matrix() {
+    // Contract: all sixteen combinations have independent hide/show actions.
+    // A paused session retains completion accounting; an automatic stop opens a
+    // fresh session. Only Resume retains the paused token and position. Disabled
+    // reactivation policies have no effect, even though their choices are retained.
+    for (const auto visibility :
+         {VisibilityBehavior::stop_and_reactivate, VisibilityBehavior::pause_and_reactivate,
+          VisibilityBehavior::continue_playback, VisibilityBehavior::stop_when_inactive}) {
+        for (const auto reactivation :
+             {ReactivationBehavior::first_item, ReactivationBehavior::current_item,
+              ReactivationBehavior::next_item, ReactivationBehavior::resume_item}) {
+            Fixture f;
+            f.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/c.mp3"}}});
+            f.command(SetLifecyclePolicy{{visibility, reactivation}});
+            f.command(SetSourceActive{true});
+            check(f.controller.snapshot().current == 1, "Initial start never skips first item");
+            f.player->ready(10s, true);
+            f.player->finish();
+            f.drain();
+            f.player->ready(10s, true);
+            f.player->advance(4s);
+            f.drain();
+            const auto before = f.controller.snapshot();
+            check(before.current == 2 && before.completed_items == 1, "Setup second track");
+
+            f.command(SetSourceActive{false});
+            f.command(SetSourceActive{false});
+            const auto hidden = f.controller.snapshot();
+            const bool stops = visibility == VisibilityBehavior::stop_and_reactivate ||
+                               visibility == VisibilityBehavior::stop_when_inactive;
+            const bool pauses = visibility == VisibilityBehavior::pause_and_reactivate;
+            check(hidden.completed_items == 1 && hidden.current == 2,
+                  "Hide does not navigate or count a completion");
+            check(hidden.token == (stops ? std::nullopt : before.token),
+                  "Only stop modes retire the attempt on hide");
+            check(hidden.paused_by_visibility == pauses, "Only pause mode owns a visibility hold");
+            check(hidden.player.state == (stops    ? PlayerState::stopped
+                                          : pauses ? PlayerState::paused
+                                                   : PlayerState::playing),
+                  "Hide applies selected visibility behavior");
+
+            f.command(SetSourceActive{true});
+            const auto shown = f.controller.snapshot();
+            f.command(SetSourceActive{true});
+            check(f.controller.snapshot().token == shown.token, "Duplicate activation is inert");
+            if (!reactivates(visibility)) {
+                check(shown.token == hidden.token && shown.current == hidden.current &&
+                          shown.completed_items == 1 && shown.player.state == hidden.player.state,
+                      "Disabled reactivation does not change hidden state");
+            } else {
+                const auto expected = reactivation == ReactivationBehavior::first_item  ? 1u
+                                      : reactivation == ReactivationBehavior::next_item ? 3u
+                                                                                        : 2u;
+                const bool resume = pauses && reactivation == ReactivationBehavior::resume_item;
+                check(shown.current == expected && shown.token &&
+                          (shown.token == before.token) == resume && !shown.paused_by_visibility,
+                      "Show applies the selected action with correct token ownership");
+                check(shown.completed_items == (stops ? 0u : 1u),
+                      "Reactivation never counts a skipped attempt");
+                if (!resume)
+                    f.player->ready(10s, true);
+                f.drain();
+                check(f.player->status().state == PlayerState::playing &&
+                          f.player->status().position == (resume ? 4s : 0s),
+                      "Only actual unpause retains media position");
+            }
+        }
+    }
+}
+
+void inactive_policy_reconciliation() {
+    // Contract: a changed visibility policy reconciles an already inactive
+    // attempt immediately. Switching to Continue releases only our own pause;
+    // reactivation edits are consumed on the very next activation, not a second edge.
+    Fixture f;
+    f.command(SetSourceActive{true});
+    f.command(Select{2});
+    f.player->ready(10s, true);
+    f.player->advance(4s);
+    f.drain();
+    const auto token = f.controller.snapshot().token;
+    f.command(SetSourceActive{false});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::resume_item}});
+    check(f.controller.snapshot().paused_by_visibility &&
+              f.player->status().state == PlayerState::paused,
+          "Changing Continue to Pause while inactive pauses immediately");
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::continue_playback, ReactivationBehavior::resume_item}});
+    check(f.controller.snapshot().token == token && f.player->status().position == 4s &&
+              f.player->status().state == PlayerState::playing,
+          "Changing to Continue releases existing automatic pause without reload");
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::current_item}});
+    check(!f.controller.snapshot().token, "Changing Continue to Stop while inactive stops now");
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::first_item}});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().current == 1 && f.controller.snapshot().token != token,
+          "Changed first-item policy applies on the next activation");
+    f.command(SetSourceActive{false});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_when_inactive, ReactivationBehavior::first_item}});
+    f.command(SetSourceActive{true});
+    check(!f.controller.snapshot().token, "Changing to Stop only cancels armed reactivation");
+}
+
+void manual_intent_survives_reactivation() {
+    // Contract: manual pause/stop or explicit off-scene transport wins over any
+    // pending automatic reactivation, irrespective of selected navigation action.
+    for (const auto behavior :
+         {ReactivationBehavior::first_item, ReactivationBehavior::current_item,
+          ReactivationBehavior::next_item, ReactivationBehavior::resume_item}) {
+        Fixture f;
+        f.command(SetLifecyclePolicy{{VisibilityBehavior::pause_and_reactivate, behavior}});
+        f.command(SetSourceActive{true});
+        f.player->ready(10s, true);
+        f.drain();
+        const auto token = f.controller.snapshot().token;
+        f.command(Pause{});
+        f.command(SetSourceActive{false});
+        f.command(SetSourceActive{true});
+        check(f.controller.snapshot().token == token &&
+                  f.player->status().state == PlayerState::paused,
+              "All reactivation actions preserve an explicit pause");
+        f.command(Resume{});
+        f.command(SetSourceActive{false});
+        f.command(Stop{});
+        f.command(SetSourceActive{true});
+        check(!f.controller.snapshot().token, "Manual stop cancels hidden pause and reactivation");
+        f.command(SetSourceActive{false});
+        f.command(SetSourceActive{true});
+        check(!f.controller.snapshot().token, "Later visibility cycles do not undo explicit stop");
+        f.command(SetSourceActive{false});
+        f.command(Select{2});
+        const auto selected = f.controller.snapshot().token;
+        f.command(SetSourceActive{true});
+        check(f.controller.snapshot().token == selected && f.controller.snapshot().current == 2,
+              "Explicit hidden selection is not replaced on activation");
+    }
+}
+
+void reactivation_next_traversal() {
+    // Contract: Next uses committed shuffle history and ordinary loop/exhaustion
+    // rules. A visibility skip is never EOF, including when it exhausts traversal.
+    Fixture f;
+    f.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/c.mp3"}}});
+    f.command(SetPlaybackPolicy{{true, false, 1}});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::next_item}});
+    f.command(SetSourceActive{true});
+    const auto order = f.controller.snapshot().order;
+    for (auto expected : {order[1], order[2]}) {
+        f.command(SetSourceActive{false});
+        f.command(SetSourceActive{true});
+        check(f.controller.snapshot().current == expected &&
+                  f.controller.snapshot().order == order &&
+                  f.controller.snapshot().completed_items == 0,
+              "Visibility Next follows shuffled sequence without consuming limit");
+    }
+    f.command(SetSourceActive{false});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().session == SessionState::stopped &&
+              f.controller.snapshot().completed_items == 0 && !f.controller.snapshot().token,
+          "Nonlooping visibility Next at end stops rather than completes");
+
+    Fixture loop;
+    loop.command(SetPlaybackPolicy{{false, true, 1}});
+    loop.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::next_item}});
+    loop.command(SetSourceActive{true});
+    loop.command(Select{2});
+    loop.command(SetSourceActive{false});
+    loop.command(SetSourceActive{true});
+    check(loop.controller.snapshot().current == 1 && loop.controller.snapshot().token &&
+              loop.controller.snapshot().completed_items == 0,
+          "Looping visibility Next wraps without consuming limit");
+}
+
+void gated_reactivation_uses_latest_policy() {
+    // Contract: a paused reactivation waits for an established stream; changes
+    // to its action while gated are used once, and disabling reactivation cancels it.
+    Fixture f;
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::resume_item, true}});
+    f.command(SetStreamingEstablished{true});
+    f.command(SetSourceActive{true});
+    f.player->ready(10s, true);
+    f.drain();
+    const auto token = f.controller.snapshot().token;
+    f.command(SetSourceActive{false});
+    f.command(SetStreamingEstablished{false});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().waiting_for_stream, "Reactivation waits for stream");
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::next_item, true}});
+    check(f.controller.snapshot().token == token && f.controller.snapshot().waiting_for_stream,
+          "Reactivation edit does not bypass stream gate");
+    f.command(SetSourceActive{false});
+    f.command(SetStreamingEstablished{true});
+    check(f.controller.snapshot().token == token && f.controller.snapshot().paused_by_visibility,
+          "Stream while hidden cannot consume reactivation");
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().current == 2 && f.controller.snapshot().token != token,
+          "Latest gated action is applied exactly once");
+    f.command(SetSourceActive{false});
+    f.command(SetStreamingEstablished{false});
+    f.command(SetSourceActive{true});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_when_inactive, ReactivationBehavior::next_item, true}});
+    f.command(SetStreamingEstablished{true});
+    check(!f.controller.snapshot().waiting_for_stream && f.controller.snapshot().current == 2 &&
+              !f.controller.snapshot().paused_by_visibility,
+          "Disabling reactivation cancels pending next and relinquishes automatic pause");
+}
+
+void initial_and_terminal_activation() {
+    // Contract: an empty source retains its first-start eligibility until it has
+    // playable media; Continue still auto-starts once. Subsequent reactivation is
+    // only armed by a reactivating visibility mode, never by natural EOF itself.
+    Fixture empty(true);
+    empty.command(SetSourceActive{true});
+    empty.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}});
+    check(!empty.controller.snapshot().token, "Editing an empty active source does not autoplay");
+    empty.command(SetSourceActive{false});
+    empty.command(SetSourceActive{true});
+    check(empty.controller.snapshot().current == 1 && empty.controller.snapshot().token,
+          "First configured activation starts even in Continue mode");
+    empty.player->ready(10s, true);
+    empty.player->finish();
+    empty.drain();
+    empty.command(SetSourceActive{false});
+    empty.command(SetSourceActive{true});
+    check(empty.controller.snapshot().session == SessionState::completed,
+          "Continue mode does not resurrect completed sessions on show");
+
+    Fixture f;
+    f.command(SetPlaybackPolicy{{false, false, 1}});
+    f.command(SetLifecyclePolicy{
+        {VisibilityBehavior::stop_and_reactivate, ReactivationBehavior::first_item}});
+    f.command(SetSourceActive{true});
+    f.player->ready(10s, true);
+    f.player->finish();
+    f.drain();
+    check(f.controller.snapshot().session == SessionState::completed, "Limit reached naturally");
+    f.command(SetSourceActive{false});
+    f.command(SetSourceActive{true});
+    check(f.controller.snapshot().current == 1 && f.controller.snapshot().token &&
+              f.controller.snapshot().completed_items == 0,
+          "A later visibility cycle starts fresh after visible natural completion");
 }
 
 void timing_seek_and_edits() {
@@ -949,7 +1205,7 @@ void timing_removed_metadata_and_waiting() {
     f.command(EditCommand{UpdateMetadata{1, a}});
     f.command(EditCommand{UpdateMetadata{2, b}});
     f.command(SetLifecyclePolicy{
-        {VisibilityBehavior::continue_playback, RestartBehavior::first_item, true}});
+        {VisibilityBehavior::continue_playback, ReactivationBehavior::first_item, true}});
     f.command(SetSourceActive{true});
     auto state = f.controller.snapshot();
     check(state.waiting_for_stream &&
@@ -1034,6 +1290,13 @@ int main() {
         void (*run)();
     };
     const Test tests[] = {
+        {"All visibility and reactivation combinations", visibility_reactivation_matrix},
+        {"Immediate reconciliation of inactive lifecycle policies", inactive_policy_reconciliation},
+        {"Manual transport cancels automatic lifecycle intent",
+         manual_intent_survives_reactivation},
+        {"Visibility next respects shuffle, loop and exhaustion", reactivation_next_traversal},
+        {"Gated reactivation consumes latest policy once", gated_reactivation_uses_latest_policy},
+        {"Initial and terminal activation remain distinct", initial_and_terminal_activation},
         {"Only committed configuration changes request saves", committed_configuration_revisions},
         {"Queued append and attempt-scoped seek", queued_ui_commands},
         {"Next-load decoder options and mixed-speed estimates", next_load_options},

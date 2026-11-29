@@ -68,10 +68,12 @@ const char* visibility_name(VisibilityBehavior value) {
     switch (value) {
     case VisibilityBehavior::continue_playback:
         return "continue";
-    case VisibilityBehavior::pause_when_inactive:
+    case VisibilityBehavior::pause_and_reactivate:
         return "pause";
-    case VisibilityBehavior::stop_when_inactive:
+    case VisibilityBehavior::stop_and_reactivate:
         return "stop";
+    case VisibilityBehavior::stop_when_inactive:
+        return "stop_only";
     }
     invalid("Invalid visibility policy");
 }
@@ -80,18 +82,37 @@ VisibilityBehavior read_visibility(const bj::value& value) {
     if (name == "continue")
         return VisibilityBehavior::continue_playback;
     if (name == "pause")
-        return VisibilityBehavior::pause_when_inactive;
+        return VisibilityBehavior::pause_and_reactivate;
     if (name == "stop")
+        return VisibilityBehavior::stop_and_reactivate;
+    if (name == "stop_only")
         return VisibilityBehavior::stop_when_inactive;
     invalid("Invalid visibility policy");
 }
-RestartBehavior read_restart(const bj::value& value) {
+ReactivationBehavior read_reactivation(const bj::value& value) {
     const auto name = read_string(value);
     if (name == "first")
-        return RestartBehavior::first_item;
+        return ReactivationBehavior::first_item;
     if (name == "current")
-        return RestartBehavior::current_item;
-    invalid("Invalid restart policy");
+        return ReactivationBehavior::current_item;
+    if (name == "next")
+        return ReactivationBehavior::next_item;
+    if (name == "resume")
+        return ReactivationBehavior::resume_item;
+    invalid("Invalid reactivation policy");
+}
+const char* reactivation_name(ReactivationBehavior value) {
+    switch (value) {
+    case ReactivationBehavior::first_item:
+        return "first";
+    case ReactivationBehavior::current_item:
+        return "current";
+    case ReactivationBehavior::next_item:
+        return "next";
+    case ReactivationBehavior::resume_item:
+        return "resume";
+    }
+    invalid("Invalid reactivation policy");
 }
 bj::object media(const MediaItem& item) {
     bj::object result{{"id", std::to_string(item.id)}};
@@ -167,9 +188,8 @@ std::string serialize(const Configuration& configuration) {
                                      : bj::value{}}}},
         {"lifecycle",
          bj::object{{"visibility", visibility_name(configuration.lifecycle.visibility)},
-                    {"restart", configuration.lifecycle.restart == RestartBehavior::first_item
-                                    ? "first"
-                                    : "current"},
+                    // Retain the schema-1 wire key to keep existing playlists readable.
+                    {"restart", reactivation_name(configuration.lifecycle.reactivation)},
                     {"require_streaming", configuration.lifecycle.require_streaming}}},
         {"player", bj::object{{"hardware_decoding", configuration.player.hardware_decoding},
                               {"close_when_inactive", configuration.player.close_when_inactive},
@@ -203,7 +223,7 @@ Configuration deserialize(std::string_view document) {
         configuration.playback.item_limit = read_unsigned<std::size_t>(read_string(limit));
     const auto& lifecycle = field(root, "lifecycle");
     configuration.lifecycle = {read_visibility(field(lifecycle, "visibility")),
-                               read_restart(field(lifecycle, "restart")),
+                               read_reactivation(field(lifecycle, "restart")),
                                read_bool(field(lifecycle, "require_streaming"))};
     const auto& player = field(root, "player");
     configuration.player = {read_bool(field(player, "hardware_decoding")),
