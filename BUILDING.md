@@ -115,9 +115,12 @@ cmake --build --preset linux-core --parallel
 ctest --preset linux-core
 ```
 
-On Windows x64, install Visual Studio 2022 with the Desktop development with
-C++ workload and Windows SDK, and CMake 3.21 or newer (required by the VS 2022
-generator). From a terminal in the source directory:
+On Windows x64, install Visual Studio 2026 with the Desktop development with
+C++ workload and Windows SDK, and CMake 4.2 or newer (required by the VS 18
+generator). If migrating from VS2022, move aside or remove the old
+`build/windows-core` and `build/windows-dependencies` build trees before
+configuring; CMake cannot switch generators in-place. Move them aside to
+retain downloaded dependency archives. From a terminal in the source directory:
 
 ```powershell
 cmake --preset windows-core
@@ -155,8 +158,8 @@ OBS adapter compiled against the test double. It intentionally does **not**
 build a loadable OBS module yet. This isolates the dependency and MSVC adapter
 checks from libobs SDK preparation and actual Windows host testing.
 
-Use a native Windows x64 environment with Visual Studio 2022 (MSVC v143,
-Desktop development with C++ workload and Windows SDK) and CMake 3.28 or newer:
+Use a native Windows x64 environment with Visual Studio 2026 (Desktop
+development with C++ workload and Windows SDK) and CMake 4.2 or newer:
 
 ```powershell
 cmake --preset windows-dependencies
@@ -216,7 +219,7 @@ not the system environment.
 If you already have compatible x64 SDKs, use explicit paths to their extracted
 roots. Supply only the roots you wish to override; other enabled dependency
 families are acquired automatically. Ensure Qt and the general SDK match the
-intended OBS runtime. Use a fresh build directory when changing Qt SDKs to
+intended OBS runtime. Use a fresh build directory when changing Qt or OBS SDKs to
 avoid CMake retaining component package locations from a previous SDK.
 
 | CMake cache option | Meaning |
@@ -260,7 +263,7 @@ plugin. The full plugin has its own preset below.
 OBS 33's official Windows toolchain is Visual Studio 2026 with Windows SDK
 10.0.26100.0. Install the Desktop development with C++ workload (including
 x86 and x64 tools), Git, and CMake 4.2+ for the Visual Studio 18 generator.
-The existing VS2022 core and dependency presets remain unchanged.
+All Windows presets inherit the same VS 18 generator from `windows-core`.
 
 ```powershell
 cmake --preset windows-obs
@@ -275,7 +278,9 @@ disabled, builds `obs-frontend-api` (which builds libobs), and installs its
 Development component. OBS may also configure x86 helper targets and acquire
 its pinned x86 dependencies. No full OBS executable is built. The existing
 verified x64 archives seed upstream's cache when available; the SDK build
-uses upstream's own dependency bootstrap. Git fetch and the nested build may
+uses upstream's own dependency bootstrap. The installed SDK prefix is added
+to `CMAKE_PREFIX_PATH` before loading libobs so its transitive SDK packages
+(such as w32-pthreads) are discoverable. Git fetch and the nested build may
 need considerable disk space. Subsequent configurations reuse the build tree.
 
 `MPLFLOW_WINDOWS_OBS_ROOT` optionally selects an existing compatible installed

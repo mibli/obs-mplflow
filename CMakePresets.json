@@ -28,8 +28,8 @@
     {
       "name": "windows-core",
       "inherits": "core-base",
-      "displayName": "Windows x64 core contracts (MSVC 2022)",
-      "generator": "Visual Studio 17 2022",
+      "displayName": "Windows x64 core contracts (MSVC 2026)",
+      "generator": "Visual Studio 18 2026",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/windows-core"
     },
@@ -51,7 +51,6 @@
       "name": "windows-obs",
       "inherits": "windows-dependencies",
       "displayName": "Windows x64 OBS 33 plugin (MSVC 2026)",
-      "generator": "Visual Studio 18 2026",
       "binaryDir": "${sourceDir}/build/windows-obs",
       "cacheVariables": {
         "BUILD_PREVIEW": "OFF",

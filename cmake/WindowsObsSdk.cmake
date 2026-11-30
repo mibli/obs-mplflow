@@ -69,6 +69,10 @@ else()
     COMMAND_ERROR_IS_FATAL ANY)
 endif()
 
+# libobsConfig resolves SDK-owned dependencies (notably w32-pthreads)
+# through find_dependency, which does not inherit find_package PATHS.
+list(PREPEND CMAKE_PREFIX_PATH "${_obs_sdk}")
+
 # Constrain SDK discovery to one prefix, rather than accidentally combining
 # headers and import libraries from unrelated OBS installations.
 unset(libobs_DIR)
@@ -79,4 +83,3 @@ if(BUILD_OBS_QT_EDITOR)
   unset(obs-frontend-api_DIR CACHE)
   find_package(obs-frontend-api CONFIG REQUIRED PATHS "${_obs_sdk}" NO_DEFAULT_PATH)
 endif()
-list(PREPEND CMAKE_PREFIX_PATH "${_obs_sdk}")

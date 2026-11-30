@@ -115,38 +115,61 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.21)
   endforeach()
 endif()
 
-message(STATUS "Dependency acquisition and SDK selection contracts passed")
-
 # 6. An installed OBS SDK override bypasses source acquisition and must keep
 # libobs and frontend API in the same explicitly selected SDK prefix.
 set(obs_fixture "${TEST_ROOT}/obs-fixture")
 set(obs_sdk "${TEST_ROOT}/obs sdk")
-file(MAKE_DIRECTORY "${obs_fixture}" "${obs_sdk}/lib/cmake/libobs"
-  "${obs_sdk}/lib/cmake/obs-frontend-api")
-file(WRITE "${obs_sdk}/lib/cmake/libobs/libobsConfig.cmake"
-  "if(NOT TARGET OBS::libobs)\n  add_library(OBS::libobs INTERFACE IMPORTED)\nendif()\n")
-file(WRITE "${obs_sdk}/lib/cmake/obs-frontend-api/obs-frontend-apiConfig.cmake"
+# Match the OBS Development installation layout and its transitive package lookup.
+file(MAKE_DIRECTORY "${obs_fixture}" "${obs_sdk}/cmake")
+file(WRITE "${obs_sdk}/cmake/w32-pthreadsConfig.cmake"
+  "add_library(OBS::w32-pthreads INTERFACE IMPORTED)\n")
+file(WRITE "${obs_sdk}/cmake/libobsConfig.cmake" [=[
+include(CMakeFindDependencyMacro)
+find_dependency(w32-pthreads CONFIG)
+if(NOT TARGET OBS::libobs)
+  add_library(OBS::libobs INTERFACE IMPORTED)
+  target_link_libraries(OBS::libobs INTERFACE OBS::w32-pthreads)
+endif()
+]=])
+file(WRITE "${obs_sdk}/cmake/obs-frontend-apiConfig.cmake"
   "add_library(OBS::frontend-api INTERFACE IMPORTED)\n")
 file(WRITE "${obs_fixture}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.20)
 project(obs_sdk_fixture LANGUAGES NONE)
+# Only the fixture prefix should participate in package lookup. In particular,
+# a real SDK installed on the developer's machine must not satisfy a missing
+# synthetic dependency and hide the regression.
+set(CMAKE_FIND_USE_PACKAGE_ROOT_PATH FALSE)
+set(CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH FALSE)
+set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH FALSE)
+set(CMAKE_FIND_USE_PACKAGE_REGISTRY FALSE)
+set(CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY FALSE)
+set(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH FALSE)
+set(CMAKE_PREFIX_PATH "")
 include("${PROJECT_ROOT}/cmake/WindowsObsSdk.cmake")
-if(NOT TARGET OBS::libobs OR (BUILD_OBS_QT_EDITOR AND NOT TARGET OBS::frontend-api))
+if(NOT TARGET OBS::libobs OR NOT TARGET OBS::w32-pthreads OR
+    (BUILD_OBS_QT_EDITOR AND NOT TARGET OBS::frontend-api))
   message(FATAL_ERROR "Explicit SDK targets not available")
 endif()
 ]=])
-function(probe_obs_sdk succeeds frontend)
+function(probe_obs_sdk succeeds frontend missing_package)
   execute_process(COMMAND "${CMAKE_COMMAND}" -S "${obs_fixture}"
     -B "${obs_fixture}/build" "-DPROJECT_ROOT=${PROJECT_ROOT}"
     "-DMPLFLOW_WINDOWS_OBS_ROOT=${obs_sdk}" "-DBUILD_OBS_QT_EDITOR=${frontend}"
     RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
   if(succeeds AND NOT status EQUAL 0)
     message(FATAL_ERROR "Local OBS SDK probe failed: ${output}\n${error}")
-  elseif(NOT succeeds AND status EQUAL 0)
-    message(FATAL_ERROR "Incomplete local OBS SDK unexpectedly accepted")
+  elseif(NOT succeeds AND (status EQUAL 0 OR NOT error MATCHES "${missing_package}"))
+    message(FATAL_ERROR "Incomplete local OBS SDK did not fail as expected: ${output}\n${error}")
   endif()
 endfunction()
-probe_obs_sdk(TRUE ON)
-file(REMOVE "${obs_sdk}/lib/cmake/obs-frontend-api/obs-frontend-apiConfig.cmake")
-probe_obs_sdk(FALSE ON)
-probe_obs_sdk(TRUE OFF)
+probe_obs_sdk(TRUE ON "")
+file(REMOVE "${obs_sdk}/cmake/obs-frontend-apiConfig.cmake")
+probe_obs_sdk(FALSE ON "obs-frontend-api")
+probe_obs_sdk(TRUE OFF "")
+# A missing SDK-owned dependency must fail in a fresh consumer build.
+file(REMOVE "${obs_sdk}/cmake/w32-pthreadsConfig.cmake")
+file(REMOVE_RECURSE "${obs_fixture}/build")
+probe_obs_sdk(FALSE OFF "w32-pthreads")
+
+message(STATUS "Dependency acquisition and SDK selection contracts passed")
