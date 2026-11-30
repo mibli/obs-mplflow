@@ -31,3 +31,8 @@ The named cases and comments in `tests/` are the executable specification. This 
 The OBS double exercises production adapter code but is not an ABI or real-decoder test. Host QA remains necessary for GUI, mixer, rendering, timing and scene transitions. Precise ordering at a simultaneous scene change/completion and complete audio-tail delivery are not guaranteed.
 
 The installation test compiles a minimal shared module and runs the same CMake install helper as production. It validates file placement, not OBS ABI compatibility.
+
+The Qt contract executable always runs its project-specific model and window
+assertions. `MPLFLOW_QT_MODEL_TESTER` additionally enables Qt Test’s
+`QAbstractItemModelTester` invariant checker; the pinned Windows OBS Qt SDK
+omits Qt Test, so the Windows dependency preset disables only that checker.

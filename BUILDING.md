@@ -3,7 +3,7 @@
 
 # Building MPLFlow
 
-Requires CMake 3.20+, a C++20 compiler, threads, Boost 1.75+ (JSON), Qt 6 Widgets and the installed libobs and OBS frontend SDKs for the full plugin. Optional metadata extraction uses pkg-config and FFmpeg development libraries. Qt Test is required when building Qt tests. OBS 32.2.2 is the historical host reference, not a pinned SDK requirement.
+Requires CMake 3.20+, a C++20 compiler, threads, Boost 1.75+ (JSON), Qt 6 Widgets and the installed libobs and OBS frontend SDKs for the full plugin. Optional metadata extraction uses pkg-config and FFmpeg development libraries. Qt Test is required for the additional model invariant checks (enabled by default); the project-specific Qt contracts need only Qt Widgets. OBS 32.2.2 is the historical host reference, not a pinned SDK requirement.
 Boost.JSON is compiled from its headers in a dedicated translation unit; GCC
 LTO is disabled only for that vendor implementation to avoid the observed
 array-relocation diagnostics. Our codec retains ordinary optimization and
@@ -172,6 +172,15 @@ The GitHub Actions `Windows dependency contracts` workflow runs the same
 commands, caching the original archives and re-verifying their hashes locally.
 The existing core workflow remains independent.
 
+The official OBS Qt archive does not ship Qt Test. The `windows-dependencies`
+preset sets `MPLFLOW_QT_MODEL_TESTER=OFF`, disabling only the optional
+`QAbstractItemModelTester` invariant checker. All project-specific model and
+window contracts still build and run with Qt Widgets. Ordinary builds keep the
+checker enabled by default and require Qt Test if Qt contracts are built.
+For a compatible full local Qt SDK, override the preset with
+`-DMPLFLOW_QT_MODEL_TESTER=ON`. Do not mix Qt Test from another SDK into the OBS
+Qt distribution.
+
 `MPLFLOW_FETCH_DEPENDENCIES` is OFF by default and is supported only on native
 Windows/MSVC x64 with the Visual Studio generator. The Linux/AUR path continues
 to use system packages and never performs these downloads. The pinned Windows
@@ -180,7 +189,7 @@ This is a build reference, not a new minimum OBS version for Linux.
 
 | Dependency | Pinned source | Purpose |
 | --- | --- | --- |
-| Qt 6 | [obs-deps 2026-10-23](https://github.com/obsproject/obs-deps/releases/tag/2026-10-23), x64 Qt archive | Widgets, Qt Test |
+| Qt 6 | [obs-deps 2026-10-23](https://github.com/obsproject/obs-deps/releases/tag/2026-10-23), x64 Qt archive | Widgets (Qt Test not included) |
 | FFmpeg and supporting libraries | Same obs-deps release, x64 general archive | Metadata adapter; compatible Qt/OBS SDK dependencies |
 | Boost headers | [Boost 1.89.0](https://archives.boost.io/release/1.89.0/source/) | Existing compiled-header JSON implementation |
 | libobs / frontend API | Locally supplied SDK only for now | Real module build in the next increment |

@@ -40,6 +40,7 @@
       "binaryDir": "${sourceDir}/build/windows-dependencies",
       "cacheVariables": {
         "MPLFLOW_FETCH_DEPENDENCIES": "ON",
+        "MPLFLOW_QT_MODEL_TESTER": "OFF",
         "BUILD_PREVIEW": "ON",
         "BUILD_METADATA_PROVIDER": "ON",
         "BUILD_JSON_CODEC": "ON",

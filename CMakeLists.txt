@@ -16,6 +16,7 @@ option(BUILD_JSON_CODEC "Build JSON configuration codec" ON)
 option(BUILD_OBS_PLAYER "Build the isolated OBS playback adapter" OFF)
 option(BUILD_OBS_PLUGIN "Build the loadable MPLFlow OBS module" OFF)
 option(BUILD_OBS_QT_EDITOR "Enable OBS frontend Qt playlist editor" OFF)
+option(MPLFLOW_QT_MODEL_TESTER "Enable Qt Test model invariant checks in Qt contracts" ON)
 option(OBS_ACCEPT_UNVERIFIED_ENDS "Accept ambiguous OBS ends after decoded output" OFF)
 
 if(BUILD_OBS_QT_EDITOR AND NOT BUILD_OBS_PLUGIN)

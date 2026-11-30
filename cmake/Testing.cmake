@@ -92,10 +92,18 @@ if(BUILD_METADATA_PROVIDER)
 endif()
 
 if(BUILD_PREVIEW OR BUILD_OBS_QT_EDITOR)
-  find_package(Qt6 REQUIRED COMPONENTS Test)
   add_executable(qt-playlist-model-tests tests/qt_playlist_model.cpp)
-  target_link_libraries(qt-playlist-model-tests
-    PRIVATE playlist-qt playlist-mock-player Qt6::Test)
+  target_link_libraries(qt-playlist-model-tests PRIVATE playlist-qt playlist-mock-player)
+
+  # OBS's prebuilt Qt SDK omits Qt Test. Keep all project-specific contracts
+  # runnable with Qt Widgets alone; only the additional Qt model tester is optional.
+  if(MPLFLOW_QT_MODEL_TESTER)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    target_link_libraries(qt-playlist-model-tests PRIVATE Qt6::Test)
+    target_compile_definitions(qt-playlist-model-tests PRIVATE MPLFLOW_HAVE_QT_MODEL_TESTER)
+  else()
+    message(STATUS "Qt contracts enabled; additional QAbstractItemModelTester checks disabled")
+  endif()
   add_test(NAME qt-playlist-model-tests COMMAND qt-playlist-model-tests)
   set_tests_properties(qt-playlist-model-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

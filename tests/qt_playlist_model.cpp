@@ -5,7 +5,9 @@
 #include "adapters/qt/playlist_window.hpp"
 #include "support/mock_player.hpp"
 #include "support/test_paths.hpp"
+#ifdef MPLFLOW_HAVE_QT_MODEL_TESTER
 #include <QAbstractItemModelTester>
+#endif
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -44,7 +46,9 @@ void model_contract() {
         }
     };
     qt::PlaylistModel model;
+#ifdef MPLFLOW_HAVE_QT_MODEL_TESTER
     QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::Fatal);
+#endif
     check(model.setState(controller.snapshot()), "Initial structure requires reset");
     const auto child = model.indexForId(3);
     check(child.isValid() && model.parent(child) == model.indexForId(2), "Child parent relation");
