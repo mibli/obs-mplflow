@@ -4,6 +4,7 @@
 #include "adapters/qt/playlist_model.hpp"
 #include "adapters/qt/playlist_window.hpp"
 #include "support/mock_player.hpp"
+#include "support/test_paths.hpp"
 #include <QAbstractItemModelTester>
 #include <QAction>
 #include <QApplication>
@@ -33,8 +34,10 @@ void model_contract() {
     // edits reset them, and discovery errors remain visible.
     PlaybackController controller(
         std::make_shared<const Playlist>(std::vector<Entry>{
-            MediaItem{1, LocalFile{"/music/a.mp3"}, {}},
-            DirectoryEntry{2, "/music", {MediaItem{3, LocalFile{"/music/b.mp3"}, {}}}}}),
+            MediaItem{1, LocalFile{test::absolute_path("music/a.mp3")}, {}},
+            DirectoryEntry{2,
+                           test::absolute_path("music"),
+                           {MediaItem{3, LocalFile{test::absolute_path("music/b.mp3")}, {}}}}}),
         std::make_unique<MockPlayer>());
     auto drain = [&] {
         while (controller.step()) {
@@ -92,10 +95,10 @@ void model_contract() {
 // Contract: Host mode embeds transport in the same widget and closes on detach
 // without retaining the source runtime.
 void host_window_contract() {
-    auto controller =
-        std::make_unique<PlaybackController>(std::make_shared<const Playlist>(std::vector<Entry>{
-                                                 MediaItem{1, LocalFile{"/music/a.mp3"}, {}}}),
-                                             std::make_unique<MockPlayer>());
+    auto controller = std::make_unique<PlaybackController>(
+        std::make_shared<const Playlist>(
+            std::vector<Entry>{MediaItem{1, LocalFile{test::absolute_path("music/a.mp3")}, {}}}),
+        std::make_unique<MockPlayer>());
     auto runtime = std::make_shared<ControllerRuntime>(std::move(controller));
     const auto access = std::make_shared<RuntimeAccess>(runtime);
     QWidget parent;

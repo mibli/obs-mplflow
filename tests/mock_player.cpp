@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "support/mock_player.hpp"
+#include "support/test_paths.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -29,7 +30,7 @@ struct Fixture {
     }
 
     void load(PlaybackToken token = 1) {
-        player.load({token, LocalFile{"/music/intro.mp3"}, {true, false, 150}});
+        player.load({token, LocalFile{test::absolute_path("music/intro.mp3")}, {true, false, 150}});
     }
 };
 

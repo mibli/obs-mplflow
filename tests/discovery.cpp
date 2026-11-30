@@ -4,6 +4,7 @@
 #include "adapters/discovery/worker.hpp"
 #include "application/playback/playback_controller.hpp"
 #include "support/mock_player.hpp"
+#include "support/test_paths.hpp"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -48,7 +49,7 @@ struct Fixture {
     ManualDiscovery* discovery;
     MockPlayer* player;
     PlaybackController controller;
-    Fixture(std::vector<Entry> entries = {DirectoryEntry{1, "/music", {}},
+    Fixture(std::vector<Entry> entries = {DirectoryEntry{1, test::absolute_path("music"), {}},
                                           MediaItem{
                                               2, RemoteMedia{"https://example.invalid/audio"}, {}}})
         : Fixture(std::move(entries), std::make_unique<ManualDiscovery>(),
@@ -95,10 +96,10 @@ void configuration_save_revision() {
     // Contract: Only committed persistent changes advance the save revision;
     // metadata, identical scans, scan requests and failures do not dirty settings.
     using Paths = std::vector<std::filesystem::path>;
-    Fixture f({DirectoryEntry{1, "/music", {}, false}});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}, false}});
     auto revision = [&] { return f.controller.snapshot().configuration_revision; };
     check(revision() == 0, "Restored configuration starts clean");
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    f.deliver(f.latest_scan(1), Paths{test::absolute_path("music/a.mp3")});
     check(revision() == 1, "Changed nonautomatic scan requests save");
     auto probe = f.discovery->requests.back();
     Metadata tags;
@@ -107,14 +108,14 @@ void configuration_save_revision() {
     check(revision() == 1, "Metadata alone does not request save");
     f.command(RequestDirectoryScan{1});
     check(revision() == 1, "Scan request alone is not a committed change");
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    f.deliver(f.latest_scan(1), Paths{test::absolute_path("music/a.mp3")});
     check(revision() == 1, "Identical manual scan stays clean");
     f.command(RequestDirectoryScan{1, true});
     check(revision() == 2, "Recursion edit requests save immediately");
     f.deliver(f.latest_scan(1), Failure{"Unavailable"});
     check(revision() == 2, "Failed scan does not request save");
     f.command(RequestDirectoryScan{1});
-    f.deliver(f.latest_scan(1), Paths{"/music/b.mp3"});
+    f.deliver(f.latest_scan(1), Paths{test::absolute_path("music/b.mp3")});
     check(revision() == 3, "Changed manual scan requests another save");
 }
 void scans_and_metadata() {
@@ -126,7 +127,7 @@ void scans_and_metadata() {
     f.command(RequestDirectoryScan{1, true});
     auto latest = f.discovery->requests.back();
     check(std::get<Scan>(latest.operation).recursive, "Recursive option forwarded");
-    f.deliver(latest, std::vector<std::filesystem::path>{"/music/a.mp3"});
+    f.deliver(latest, std::vector<std::filesystem::path>{test::absolute_path("music/a.mp3")});
     auto probe = f.discovery->requests.back();
     check(std::holds_alternative<Probe>(probe.operation), "New child scheduled for probing");
     f.deliver(old, std::vector<std::filesystem::path>{});
@@ -151,9 +152,9 @@ void scans_and_metadata() {
 }
 void stale_probe_and_removal() {
     // Contract: configuration replacements, explicit metadata and removals retire work.
-    Fixture f({MediaItem{1, LocalFile{"/a.mp3"}, {}}});
+    Fixture f({MediaItem{1, LocalFile{test::absolute_path("a.mp3")}, {}}});
     auto old = f.discovery->requests.back();
-    f.command(EditCommand{ConfigureMedia{1, LocalFile{"/b.mp3"}}});
+    f.command(EditCommand{ConfigureMedia{1, LocalFile{test::absolute_path("b.mp3")}}});
     auto fresh = f.discovery->requests.back();
     check(fresh.id != old.id, "Replacement has new ID");
     Metadata tags;
@@ -177,11 +178,12 @@ void stale_probe_and_removal() {
 void activation_waits_and_probe_merges() {
     // Contract: automatic activation waits for initial directory resolution;
     // late probe fills gaps without overwriting backend metadata.
-    Fixture f({DirectoryEntry{1, "/music", {}}});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}}});
     f.command(SetSourceActive{true});
     check(!f.player->request() && f.controller.snapshot().waiting_for_discovery,
           "No premature load");
-    f.deliver(f.discovery->requests.back(), std::vector<std::filesystem::path>{"/music/a.mp3"});
+    f.deliver(f.discovery->requests.back(),
+              std::vector<std::filesystem::path>{test::absolute_path("music/a.mp3")});
     check(f.player->request().has_value() && !f.controller.snapshot().waiting_for_discovery,
           "Activation released after discovery");
     auto probe = f.discovery->requests.back();
@@ -202,10 +204,11 @@ using Paths = std::vector<std::filesystem::path>;
 void boundary_reconciliation() {
     // Contract: automatic refresh stages results without touching active traversal;
     // the next forward boundary commits new membership before selecting the next item.
-    Fixture f({DirectoryEntry{1, "/music", {}, true}});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}, true}});
     check(std::get<Scan>(f.latest_scan(1).operation).recursive,
           "Restored recursion used initially");
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3")});
     const auto initial = f.controller.snapshot();
     const auto a = initial.playlist->at(0)->id;
     const auto b = initial.playlist->at(1)->id;
@@ -218,7 +221,8 @@ void boundary_reconciliation() {
     const auto before = f.controller.snapshot();
     const auto count = f.discovery->requests.size();
     check(std::get<Scan>(scan.operation).recursive, "Automatic refresh uses configured recursion");
-    f.deliver(scan, Paths{"/music/a.mp3", "/music/nested/c.mp3"});
+    f.deliver(scan,
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/nested/c.mp3")});
     auto staged = f.controller.snapshot();
     check(staged.playlist == before.playlist && staged.order == before.order &&
               staged.token == before.token && staged.current == a,
@@ -257,8 +261,9 @@ void boundary_reconciliation() {
 void late_refresh_does_not_block() {
     // Contract: a slow scan never stalls EOF or creates another queued automatic scan.
     // If playback has already completed, the result updates membership without restarting.
-    Fixture f({DirectoryEntry{1, "/music", {}}});
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}}});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3")});
     f.command(SetRefreshPolicy{{true}});
     f.command(Start{});
     const auto scan = f.latest_scan(1);
@@ -273,7 +278,8 @@ void late_refresh_does_not_block() {
     f.drain();
     check(f.controller.snapshot().session == SessionState::completed,
           "Last EOF does not wait for scan");
-    f.deliver(scan, Paths{"/music/a.mp3", "/music/b.mp3", "/music/c.mp3"});
+    f.deliver(scan, Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3"),
+                          test::absolute_path("music/c.mp3")});
     const auto after = f.controller.snapshot();
     check(after.playlist->size() == 3 && after.session == SessionState::completed && !after.token &&
               after.staged_directory_refreshes.empty(),
@@ -283,19 +289,21 @@ void late_refresh_does_not_block() {
 void explicit_refresh_supersedes_staging() {
     // Contract: manual requests and explicit resolved edits take precedence over
     // prefetched results, including the empty-playlist stop path.
-    Fixture f({DirectoryEntry{1, "/music", {}}});
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}}});
+    f.deliver(f.latest_scan(1), Paths{test::absolute_path("music/a.mp3")});
     f.command(SetRefreshPolicy{{true}});
     f.command(Start{});
     const auto automatic = f.latest_scan(1);
-    f.deliver(automatic, Paths{"/music/a.mp3", "/music/obsolete.mp3"});
+    f.deliver(automatic,
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/obsolete.mp3")});
     const auto token = f.controller.snapshot().token;
     f.command(RequestDirectoryScan{1, true});
     const auto manual = f.latest_scan(1);
     check(f.controller.snapshot().staged_directory_refreshes.empty(),
           "Manual refresh retires staging");
-    f.deliver(automatic, Paths{"/music/obsolete.mp3"});
-    f.deliver(manual, Paths{"/music/a.mp3", "/music/nested/b.mp3"});
+    f.deliver(automatic, Paths{test::absolute_path("music/obsolete.mp3")});
+    f.deliver(manual,
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/nested/b.mp3")});
     check(f.controller.snapshot().playlist->size() == 2 && f.controller.snapshot().token == token &&
               f.controller.snapshot().staged_directory_refreshes.empty(),
           "Manual result applied immediately");
@@ -303,13 +311,14 @@ void explicit_refresh_supersedes_staging() {
     const auto next_scan = f.latest_scan(1);
     check(std::get<Scan>(next_scan.operation).recursive,
           "Manual recursive option persists to automatic scan");
-    f.deliver(next_scan, Paths{"/music/nested/b.mp3", "/music/obsolete.mp3"});
+    f.deliver(next_scan, Paths{test::absolute_path("music/nested/b.mp3"),
+                               test::absolute_path("music/obsolete.mp3")});
     f.command(EditCommand{RefreshDirectory{1, {}}});
     const auto stopped = f.controller.snapshot();
     check(stopped.playlist->size() == 0 && stopped.session == SessionState::stopped &&
               !stopped.token && stopped.staged_directory_refreshes.empty(),
           "Explicit empty refresh cannot resurrect staged paths");
-    f.deliver(next_scan, Paths{"/music/obsolete.mp3"});
+    f.deliver(next_scan, Paths{test::absolute_path("music/obsolete.mp3")});
     check(f.controller.snapshot().playlist->size() == 0,
           "Duplicate result cannot resurrect explicit removal");
 }
@@ -317,8 +326,8 @@ void explicit_refresh_supersedes_staging() {
 void empty_boundary_and_failure() {
     // Contract: natural completion wins when staged refresh removes the last track;
     // staged discoveries cannot extend consecutive failure recovery.
-    Fixture f({DirectoryEntry{1, "/music", {}}});
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}}});
+    f.deliver(f.latest_scan(1), Paths{test::absolute_path("music/a.mp3")});
     f.command(SetRefreshPolicy{{true}});
     f.command(Start{});
     f.deliver(f.latest_scan(1), Paths{});
@@ -330,12 +339,15 @@ void empty_boundary_and_failure() {
               empty.completed_items == 1 && !empty.token,
           "Natural EOF remains completion when last child vanishes");
 
-    Fixture g({DirectoryEntry{1, "/music", {}}});
-    g.deliver(g.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    Fixture g({DirectoryEntry{1, test::absolute_path("music"), {}}});
+    g.deliver(g.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3")});
     g.command(SetPlaybackPolicy{{false, true, {}}});
     g.command(SetRefreshPolicy{{true}});
     g.command(Start{});
-    g.deliver(g.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3", "/music/c.mp3"});
+    g.deliver(g.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3"),
+                    test::absolute_path("music/c.mp3")});
     g.player->fail("First failure");
     g.drain();
     check(g.controller.snapshot().playlist->size() == 2 && g.scan_count(1) == 2,
@@ -351,16 +363,17 @@ void empty_boundary_and_failure() {
 void cancel_refresh_and_remove_directory() {
     // Contract: disable retires only automatic work; removal retires staged work;
     // neither late callbacks nor automatic refreshes can resurrect a directory.
-    Fixture f({DirectoryEntry{1, "/one", {}}, DirectoryEntry{2, "/two", {}},
-               DirectoryEntry{3, "/three", {}}});
-    f.deliver(f.latest_scan(1), Paths{"/one/a.mp3"});
-    f.deliver(f.latest_scan(2), Paths{"/two/b.mp3"});
-    f.deliver(f.latest_scan(3), Paths{"/three/c.mp3"});
+    Fixture f({DirectoryEntry{1, test::absolute_path("one"), {}},
+               DirectoryEntry{2, test::absolute_path("two"), {}},
+               DirectoryEntry{3, test::absolute_path("three"), {}}});
+    f.deliver(f.latest_scan(1), Paths{test::absolute_path("one/a.mp3")});
+    f.deliver(f.latest_scan(2), Paths{test::absolute_path("two/b.mp3")});
+    f.deliver(f.latest_scan(3), Paths{test::absolute_path("three/c.mp3")});
     f.command(SetRefreshPolicy{{true}});
     f.command(Start{});
     const auto pending = f.latest_scan(1);
     const auto staged = f.latest_scan(2);
-    f.deliver(staged, Paths{"/two/new.mp3"});
+    f.deliver(staged, Paths{test::absolute_path("two/new.mp3")});
     f.command(RequestDirectoryScan{3});
     const auto manual = f.latest_scan(3);
     f.command(SetRefreshPolicy{{false}});
@@ -370,16 +383,17 @@ void cancel_refresh_and_remove_directory() {
           "Disable preserves independent manual request");
     f.deliver(pending, Paths{});
     f.deliver(staged, Paths{});
-    f.deliver(manual, Paths{"/three/c.mp3", "/three/d.mp3"});
+    f.deliver(manual,
+              Paths{test::absolute_path("three/c.mp3"), test::absolute_path("three/d.mp3")});
     check(f.controller.snapshot().playlist->size() == 4,
           "Disabled automatic results ignored, manual result applied");
     f.command(SetRefreshPolicy{{true}});
     const auto removed_scan = f.latest_scan(2);
-    f.deliver(removed_scan, Paths{"/two/new.mp3"});
+    f.deliver(removed_scan, Paths{test::absolute_path("two/new.mp3")});
     f.command(EditCommand{RemoveEntry{2}});
     check(f.controller.snapshot().staged_directory_refreshes.empty(),
           "Removing folder retires staged result");
-    f.deliver(removed_scan, Paths{"/two/new.mp3"});
+    f.deliver(removed_scan, Paths{test::absolute_path("two/new.mp3")});
     f.command(Stop{});
     check(f.controller.snapshot().playlist->entries().size() == 2,
           "Removed directory cannot be restored by a late callback");
@@ -388,17 +402,22 @@ void cancel_refresh_and_remove_directory() {
 void batch_shuffle_at_boundary() {
     // Contract: completed automatic scans from several directories publish one
     // membership revision before the pending shuffled suffix is reconciled.
-    Fixture f({DirectoryEntry{1, "/one", {}}, DirectoryEntry{2, "/two", {}},
+    Fixture f({DirectoryEntry{1, test::absolute_path("one"), {}},
+               DirectoryEntry{2, test::absolute_path("two"), {}},
                MediaItem{3, RemoteMedia{"https://example.invalid/audio"}, {}}});
-    f.deliver(f.latest_scan(1), Paths{"/one/a.mp3", "/one/b.mp3"});
-    f.deliver(f.latest_scan(2), Paths{"/two/c.mp3", "/two/d.mp3"});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("one/a.mp3"), test::absolute_path("one/b.mp3")});
+    f.deliver(f.latest_scan(2),
+              Paths{test::absolute_path("two/c.mp3"), test::absolute_path("two/d.mp3")});
     f.command(SetPlaybackPolicy{{true, false, {}}});
     f.command(SetRefreshPolicy{{true}});
     f.command(Start{});
     const auto before = f.controller.snapshot();
     const auto current = *before.current;
-    f.deliver(f.latest_scan(1), Paths{"/one/a.mp3", "/one/new.mp3"});
-    f.deliver(f.latest_scan(2), Paths{"/two/c.mp3", "/two/new.mp3"});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("one/a.mp3"), test::absolute_path("one/new.mp3")});
+    f.deliver(f.latest_scan(2),
+              Paths{test::absolute_path("two/c.mp3"), test::absolute_path("two/new.mp3")});
     const auto staged = f.controller.snapshot();
     check(staged.order == before.order && staged.playlist == before.playlist &&
               staged.staged_directory_refreshes == std::vector<ItemId>{1, 2},
@@ -423,8 +442,8 @@ void batch_shuffle_at_boundary() {
 
 void disable_releases_waiting_activation() {
     // Contract: cancelling the last automatic scan releases an activation waiting on it.
-    Fixture f({DirectoryEntry{1, "/music", {}}});
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3"});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}}});
+    f.deliver(f.latest_scan(1), Paths{test::absolute_path("music/a.mp3")});
     f.command(SetRefreshPolicy{{true}});
     f.command(SetLifecyclePolicy{{VisibilityBehavior::stop_and_reactivate}});
     f.command(SetSourceActive{true});
@@ -445,8 +464,9 @@ void disable_releases_waiting_activation() {
 void failed_refresh_and_limit() {
     // Contract: failed automatic refresh keeps the current revision; a successful
     // later refresh cannot override the natural-completion budget.
-    Fixture f({DirectoryEntry{1, "/music", {}}});
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}}});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3")});
     f.command(SetPlaybackPolicy{{false, true, 2}});
     f.command(SetRefreshPolicy{{true}});
     f.command(Start{});
@@ -462,7 +482,9 @@ void failed_refresh_and_limit() {
     f.drain();
     check(f.scan_count(1) == 3 && f.controller.snapshot().session == SessionState::active,
           "Later track may request a new refresh without a retry queue");
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3", "/music/c.mp3"});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3"),
+                    test::absolute_path("music/c.mp3")});
     f.player->ready(1s, true);
     f.player->finish();
     f.drain();
@@ -475,13 +497,15 @@ void failed_refresh_and_limit() {
 void manual_boundary_commits() {
     // Contract: explicit navigation sees newly committed membership; a selection
     // retired by the same boundary cannot load obsolete media.
-    Fixture f({DirectoryEntry{1, "/music", {}}});
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/b.mp3"});
+    Fixture f({DirectoryEntry{1, test::absolute_path("music"), {}}});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3")});
     const auto b = f.controller.snapshot().playlist->at(1)->id;
     f.command(SetRefreshPolicy{{true}});
     f.command(Start{});
     const auto first = f.controller.snapshot();
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/c.mp3"});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/c.mp3")});
     f.command(Select{b});
     const auto rejected = f.controller.snapshot();
     check(!rejected.playlist->index_of(b) && rejected.current == first.current &&
@@ -492,7 +516,9 @@ void manual_boundary_commits() {
     check(next.current == next.playlist->at(1)->id && next.completed_items == 0 &&
               next.token != first.token,
           "Manual next selects committed replacement without counting EOF");
-    f.deliver(f.latest_scan(1), Paths{"/music/a.mp3", "/music/c.mp3", "/music/d.mp3"});
+    f.deliver(f.latest_scan(1),
+              Paths{test::absolute_path("music/a.mp3"), test::absolute_path("music/c.mp3"),
+                    test::absolute_path("music/d.mp3")});
     f.command(Previous{});
     const auto previous = f.controller.snapshot();
     check(previous.current == first.current && previous.playlist->size() == 3 &&
@@ -505,18 +531,20 @@ void directory_reconfiguration_options() {
     // uses the new options. Same-locator edits retain identities and rescan.
     Fixture f;
     const auto old = f.latest_scan(1);
-    f.command(EditCommand{ConfigureDirectory{1, "/new-music", true}});
+    f.command(EditCommand{ConfigureDirectory{1, test::absolute_path("new-music"), true}});
     const auto state = f.controller.snapshot();
     const auto directory = std::get<DirectoryEntry>(state.playlist->entries().front());
-    check(directory.id != 1 && directory.path == "/new-music" && directory.recursive,
+    check(directory.id != 1 && directory.path == test::absolute_path("new-music") &&
+              directory.recursive,
           "Replacement identity and options committed together");
     const auto scan = f.latest_scan(directory.id);
     check(std::get<Scan>(scan.operation).recursive && f.scan_count(directory.id) == 1,
           "First replacement scan uses chosen recursion");
-    f.deliver(old, Paths{"/music/obsolete.mp3"});
-    f.deliver(scan, Paths{"/new-music/a.mp3"});
+    f.deliver(old, Paths{test::absolute_path("music/obsolete.mp3")});
+    f.deliver(scan, Paths{test::absolute_path("new-music/a.mp3")});
     const auto child = f.controller.snapshot().playlist->at(0)->id;
-    f.command(EditCommand{ConfigureDirectory{directory.id, "/new-music", false}});
+    f.command(
+        EditCommand{ConfigureDirectory{directory.id, test::absolute_path("new-music"), false}});
     const auto updated =
         std::get<DirectoryEntry>(f.controller.snapshot().playlist->entries().front());
     check(updated.id == directory.id && !updated.recursive && updated.children.front().id == child,
@@ -539,7 +567,7 @@ void actual_worker() {
         }
         cv.notify_one();
     });
-    worker->submit({1, 42, Scan{std::filesystem::path(PLAYLIST_FIXTURES), false}});
+    worker->submit({1, 42, Scan{std::filesystem::path(u8"" PLAYLIST_FIXTURES), false}});
     {
         std::unique_lock lock(mutex);
         check(cv.wait_for(lock, 5s, [&] { return result.has_value(); }), "Worker did not deliver");
@@ -551,7 +579,7 @@ void actual_worker() {
         result.reset();
     }
     worker->submit(
-        {2, 43, Probe{LocalFile{std::filesystem::path(PLAYLIST_FIXTURES) / "tagged.flac"}}});
+        {2, 43, Probe{LocalFile{std::filesystem::path(u8"" PLAYLIST_FIXTURES) / "tagged.flac"}}});
     {
         std::unique_lock lock(mutex);
         check(cv.wait_for(lock, 5s, [&] { return result.has_value(); }), "Probe did not deliver");
@@ -587,14 +615,14 @@ void worker_coalesces() {
         }
         cv.notify_all();
     });
-    worker->submit({1, 1, Scan{"/music"}});
+    worker->submit({1, 1, Scan{test::absolute_path("music")}});
     {
         std::unique_lock lock(mutex);
         cv.wait(lock, [&] { return entered; });
     }
-    worker->submit({1, 2, Scan{"/music"}});
-    worker->submit({1, 3, Scan{"/music"}});
-    worker->submit({2, 4, Scan{"/other"}});
+    worker->submit({1, 2, Scan{test::absolute_path("music")}});
+    worker->submit({1, 3, Scan{test::absolute_path("music")}});
+    worker->submit({2, 4, Scan{test::absolute_path("other")}});
     worker->cancel(2);
     {
         std::lock_guard lock(mutex);

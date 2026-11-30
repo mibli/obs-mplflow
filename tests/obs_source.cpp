@@ -6,6 +6,7 @@
 #include "adapters/obs/source_settings.hpp"
 #include "adapters/persistence/json_codec.hpp"
 #include "support/obs/fake_obs.hpp"
+#include "support/test_paths.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -89,7 +90,8 @@ void completion_signal_contract() {
                            &records);
     registry->set_automation_ready(true);
     registry->set_streaming(true);
-    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/one.mp3"}}}),
+    check(access->post(EditCommand{
+              InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/one.mp3")}}}),
           "Insert track");
     check(access->post(SetPlaybackPolicy{{false, false, 1}}), "Set limit");
     check(registry->set_completion_action(access, {"target", true}), "Configure action");
@@ -405,8 +407,10 @@ void scripting_contract() {
     check(notices.size() == 1, "Repeated tick does not repeat notification");
 
     // Configure two known durations and launch the first attempt through OBS.
-    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/one.mp3"}}}) &&
-              access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/two.mp3"}}}),
+    check(access->post(EditCommand{
+              InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/one.mp3")}}}) &&
+              access->post(EditCommand{
+                  InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/two.mp3")}}}),
           "Insert media");
     pump(info, source.get(), [&] { return access->snapshot()->state.playlist->size() == 2; });
     const auto configured = access->snapshot();
@@ -610,7 +614,8 @@ void source_contract() {
     check(fake_obs::source_count() == 1, "Empty playlist has no decoder");
 
     // 2. Off-scene editor commands, persisted configuration, and environment facts.
-    for (const auto* path : {"/music/a.mp3", "/music/b.mp3", "/music/a.mp3"}) {
+    for (const auto& path : {test::absolute_path("music/a.mp3"), test::absolute_path("music/b.mp3"),
+                             test::absolute_path("music/a.mp3")}) {
         check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{path}}}),
               "Editor adds a local occurrence");
     }
@@ -807,9 +812,9 @@ void source_contract() {
           "Recreated source has a new access handle; old handle stays detached");
     pump(info, source.get(), [&] { return restored->snapshot()->state.streaming_established; });
 
-    check(
-        restored->post(EditCommand{InsertDirectory{std::nullopt, "/missing-v26-directory", true}}),
-        "Directory edit reaches existing runtime");
+    check(restored->post(EditCommand{
+              InsertDirectory{std::nullopt, test::absolute_path("missing-v26-directory"), true}}),
+          "Directory edit reaches existing runtime");
     pump(info, source.get(), [&] { return saved().playlist->entries().size() == 4; });
     check(std::get<DirectoryEntry>(saved().playlist->entries().back()).recursive,
           "JSON exports directory configuration");

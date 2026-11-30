@@ -6,45 +6,76 @@ project(obs-mplflow LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Build options and toolchain settings
+# ------------------------------------
 option(BUILD_PREVIEW "Build standalone Qt preview" ON)
+option(BUILD_METADATA_PROVIDER "Build FFmpeg metadata adapter" ON)
+option(BUILD_JSON_CODEC "Build JSON configuration codec" ON)
+option(BUILD_OBS_PLAYER "Build the isolated OBS playback adapter" OFF)
 option(BUILD_OBS_PLUGIN "Build the loadable MPLFlow OBS module" OFF)
 option(BUILD_OBS_QT_EDITOR "Enable OBS frontend Qt playlist editor" OFF)
+option(OBS_ACCEPT_UNVERIFIED_ENDS "Accept ambiguous OBS ends after decoded output" OFF)
+
 if(BUILD_OBS_QT_EDITOR AND NOT BUILD_OBS_PLUGIN)
   message(FATAL_ERROR "BUILD_OBS_QT_EDITOR requires BUILD_OBS_PLUGIN")
 endif()
-option(OBS_ACCEPT_UNVERIFIED_ENDS "Accept ambiguous OBS ends after decoded output" OFF)
+if(BUILD_OBS_PLUGIN AND NOT BUILD_JSON_CODEC)
+  message(FATAL_ERROR "BUILD_OBS_PLUGIN requires BUILD_JSON_CODEC for source persistence")
+endif()
+
 if(BUILD_OBS_PLUGIN)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
-add_library(playlist-core STATIC src/core/playlist.cpp src/core/playback_order.cpp src/core/playlist_editor.cpp)
+
+# Source files and narrow UTF-8 literals use UTF-8 on all toolchains.
+if(MSVC)
+  add_compile_options(/utf-8)
+endif()
+
+find_package(Threads REQUIRED)
+include(CTest)
+
+# Portable domain and application libraries
+# -----------------------------------------
+
+add_library(playlist-core STATIC
+  src/core/playlist.cpp
+  src/core/playback_order.cpp
+  src/core/playlist_editor.cpp)
 target_include_directories(playlist-core PUBLIC src)
+
+add_library(playlist-player-port INTERFACE)
+target_link_libraries(playlist-player-port INTERFACE playlist-core)
+
+add_library(playlist-application STATIC
+  src/application/playback/playback_controller.cpp
+  src/application/playback/controller_runtime.cpp
+  src/application/playback/timing.cpp)
+target_link_libraries(playlist-application
+  PUBLIC playlist-player-port
+  PRIVATE Threads::Threads)
+
+add_library(playlist-persistence STATIC src/application/persistence/configuration.cpp)
+target_link_libraries(playlist-persistence PUBLIC playlist-application)
+
+# Platform adapters
+# -----------------
+
 add_library(playlist-filesystem STATIC src/adapters/filesystem/directory_resolver.cpp)
 target_include_directories(playlist-filesystem PUBLIC src)
-option(BUILD_METADATA_PROVIDER "Build FFmpeg metadata adapter" ON)
+
 if(BUILD_METADATA_PROVIDER)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavutil)
   add_library(playlist-ffmpeg STATIC src/adapters/ffmpeg/metadata_provider.cpp)
   target_link_libraries(playlist-ffmpeg PUBLIC playlist-core PRIVATE PkgConfig::FFMPEG)
 endif()
-add_library(playlist-player-port INTERFACE)
-target_link_libraries(playlist-player-port INTERFACE playlist-core)
-find_package(Threads REQUIRED)
-option(BUILD_OBS_PLAYER "Build the isolated OBS playback adapter" OFF)
-if(BUILD_OBS_PLAYER OR BUILD_OBS_PLUGIN)
-  find_package(libobs CONFIG REQUIRED)
-  add_library(playlist-obs-player STATIC src/adapters/obs/obs_player.cpp src/adapters/obs/obs_output.cpp)
-  target_link_libraries(playlist-obs-player PUBLIC playlist-player-port PRIVATE OBS::libobs Threads::Threads)
-  set_target_properties(playlist-obs-player PROPERTIES POSITION_INDEPENDENT_CODE ON)
-endif()
-add_library(playlist-application STATIC src/application/playback/playback_controller.cpp src/application/playback/controller_runtime.cpp src/application/playback/timing.cpp)
-target_link_libraries(playlist-application PUBLIC playlist-player-port PRIVATE Threads::Threads)
-add_library(playlist-persistence STATIC src/application/persistence/configuration.cpp)
-target_link_libraries(playlist-persistence PUBLIC playlist-application)
-option(BUILD_JSON_CODEC "Build JSON configuration codec" ON)
+
 if(BUILD_JSON_CODEC)
   find_package(Boost 1.75 REQUIRED CONFIG)
-  add_library(playlist-json-codec STATIC src/adapters/persistence/json_codec.cpp
+  add_library(playlist-json-codec STATIC
+    src/adapters/persistence/json_codec.cpp
     src/adapters/persistence/boost_json.cpp)
   # GCC can diagnose Boost.JSON array relocation incorrectly during LTO.
   # Keep the third-party implementation out of cross-TU optimization, without
@@ -56,168 +87,90 @@ if(BUILD_JSON_CODEC)
   target_link_libraries(playlist-json-codec PUBLIC playlist-persistence PRIVATE Boost::headers)
   target_compile_definitions(playlist-json-codec PRIVATE BOOST_JSON_NO_LIB)
 endif()
-add_library(playlist-discovery-worker STATIC src/adapters/discovery/worker.cpp src/adapters/discovery/default_worker.cpp)
-target_link_libraries(playlist-discovery-worker PUBLIC playlist-core PRIVATE playlist-filesystem Threads::Threads)
+
+add_library(playlist-discovery-worker STATIC
+  src/adapters/discovery/worker.cpp
+  src/adapters/discovery/default_worker.cpp)
+target_link_libraries(playlist-discovery-worker
+  PUBLIC playlist-core
+  PRIVATE playlist-filesystem Threads::Threads)
 if(BUILD_METADATA_PROVIDER)
   target_link_libraries(playlist-discovery-worker PRIVATE playlist-ffmpeg)
   target_compile_definitions(playlist-discovery-worker PRIVATE PLAYLIST_HAVE_METADATA)
 endif()
+
+if(BUILD_OBS_PLAYER OR BUILD_OBS_PLUGIN)
+  find_package(libobs CONFIG REQUIRED)
+  add_library(playlist-obs-player STATIC
+    src/adapters/obs/obs_player.cpp
+    src/adapters/obs/obs_output.cpp)
+  target_link_libraries(playlist-obs-player
+    PUBLIC playlist-player-port
+    PRIVATE OBS::libobs Threads::Threads)
+  set_target_properties(playlist-obs-player PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
+if(BUILD_PREVIEW OR BUILD_OBS_QT_EDITOR)
+  find_package(Qt6 REQUIRED COMPONENTS Widgets)
+  add_library(playlist-qt STATIC
+    src/adapters/qt/playlist_model.cpp
+    src/adapters/qt/playlist_window.cpp)
+  target_link_libraries(playlist-qt PUBLIC playlist-application Qt6::Widgets)
+endif()
+
+# Composition roots and standalone tools
+# --------------------------------------
+
 if(BUILD_OBS_PLUGIN)
-  if(NOT BUILD_JSON_CODEC)
-    message(FATAL_ERROR "BUILD_OBS_PLUGIN requires BUILD_JSON_CODEC for source persistence")
-  endif()
-  add_library(obs-mplflow MODULE src/adapters/obs/obs_source.cpp src/adapters/obs/source_settings.cpp src/adapters/obs/scripting.cpp)
-  target_link_libraries(obs-mplflow PRIVATE playlist-obs-player playlist-json-codec playlist-discovery-worker OBS::libobs Threads::Threads)
+  add_library(obs-mplflow MODULE
+    src/adapters/obs/obs_source.cpp
+    src/adapters/obs/source_settings.cpp
+    src/adapters/obs/scripting.cpp)
+  target_link_libraries(obs-mplflow
+    PRIVATE
+      playlist-obs-player
+      playlist-json-codec
+      playlist-discovery-worker
+      OBS::libobs
+      Threads::Threads)
   set_target_properties(obs-mplflow PROPERTIES PREFIX "")
   if(OBS_ACCEPT_UNVERIFIED_ENDS)
     target_compile_definitions(obs-mplflow PRIVATE PLAYLIST_OBS_ACCEPT_UNVERIFIED_ENDS)
   endif()
 endif()
-include(CTest)
-if(BUILD_TESTING)
-  # Compile the actual adapter against a small deterministic C API double;
-  # this does not verify the ABI or runtime behavior of real libobs.
-  add_executable(obs-player-contract-tests tests/obs_player.cpp tests/support/obs/fake_obs.cpp src/adapters/obs/obs_player.cpp src/adapters/obs/obs_output.cpp)
-  target_include_directories(obs-player-contract-tests PRIVATE tests/support/obs)
-  target_link_libraries(obs-player-contract-tests PRIVATE playlist-application Threads::Threads)
-  add_test(NAME obs-player-contract-tests COMMAND obs-player-contract-tests)
-  set_tests_properties(obs-player-contract-tests PROPERTIES TIMEOUT 20)
-  if(BUILD_JSON_CODEC)
-    add_executable(obs-source-contract-tests tests/obs_source.cpp tests/support/obs/fake_obs.cpp
-      src/adapters/obs/obs_source.cpp src/adapters/obs/source_settings.cpp src/adapters/obs/scripting.cpp
-      src/adapters/obs/obs_player.cpp src/adapters/obs/obs_output.cpp)
-    target_include_directories(obs-source-contract-tests PRIVATE tests/support/obs)
-    if(OBS_ACCEPT_UNVERIFIED_ENDS)
-      target_compile_definitions(obs-source-contract-tests PRIVATE PLAYLIST_OBS_ACCEPT_UNVERIFIED_ENDS)
-    endif()
-    target_link_libraries(obs-source-contract-tests PRIVATE playlist-json-codec playlist-discovery-worker Threads::Threads)
-    add_test(NAME obs-source-contract-tests COMMAND obs-source-contract-tests)
-    set_tests_properties(obs-source-contract-tests PROPERTIES TIMEOUT 20)
-  endif()
-endif()
-if(BUILD_TESTING)
-  add_library(playlist-mock-player tests/support/mock_player.cpp)
-  target_include_directories(playlist-mock-player PUBLIC tests)
-  target_link_libraries(playlist-mock-player PUBLIC playlist-player-port)
-  add_executable(persistence-tests tests/persistence.cpp)
-  target_link_libraries(persistence-tests PRIVATE playlist-persistence playlist-mock-player)
-  if(BUILD_JSON_CODEC)
-    target_link_libraries(persistence-tests PRIVATE playlist-json-codec)
-    target_compile_definitions(persistence-tests PRIVATE PLAYLIST_HAVE_JSON)
-  endif()
-  add_test(NAME persistence-tests COMMAND persistence-tests)
-  add_executable(timing-tests tests/timing.cpp)
-  target_link_libraries(timing-tests PRIVATE playlist-application)
-  add_test(NAME timing-tests COMMAND timing-tests)
-  add_executable(playback-controller-tests tests/playback_controller.cpp)
-  target_link_libraries(playback-controller-tests PRIVATE playlist-application playlist-mock-player Threads::Threads)
-  add_test(NAME playback-controller-tests COMMAND playback-controller-tests)
-  add_executable(discovery-tests tests/discovery.cpp)
-  target_link_libraries(discovery-tests PRIVATE playlist-application playlist-mock-player playlist-discovery-worker Threads::Threads)
-  target_compile_definitions(discovery-tests PRIVATE PLAYLIST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-  if(BUILD_METADATA_PROVIDER)
-    target_compile_definitions(discovery-tests PRIVATE PLAYLIST_HAVE_METADATA)
-  endif()
-  add_test(NAME discovery-tests COMMAND discovery-tests)
-  add_executable(controller-runtime-tests tests/controller_runtime.cpp)
-  target_link_libraries(controller-runtime-tests PRIVATE playlist-application playlist-mock-player playlist-discovery-worker Threads::Threads)
-  add_test(NAME controller-runtime-tests COMMAND controller-runtime-tests)
-  set_tests_properties(controller-runtime-tests PROPERTIES TIMEOUT 20)
-  add_executable(mock-player-tests tests/mock_player.cpp)
-  target_link_libraries(mock-player-tests PRIVATE playlist-mock-player)
-  add_test(NAME mock-player-tests COMMAND mock-player-tests)
-  add_executable(item-id-allocator-tests tests/item_id_allocator.cpp)
-  target_link_libraries(item-id-allocator-tests PRIVATE playlist-core)
-  add_test(NAME item-id-allocator-tests COMMAND item-id-allocator-tests)
-  add_executable(player-interface-tests tests/player_interface.cpp)
-  target_link_libraries(player-interface-tests PRIVATE playlist-player-port)
-  add_test(NAME player-interface-tests COMMAND player-interface-tests)
-  add_executable(playlist-tests tests/playlist.cpp)
-  target_link_libraries(playlist-tests PRIVATE playlist-core)
-  add_test(NAME playlist-tests COMMAND playlist-tests)
-  add_executable(playback-order-tests tests/playback_order.cpp)
-  target_link_libraries(playback-order-tests PRIVATE playlist-core)
-  add_test(NAME playback-order-tests COMMAND playback-order-tests)
-  add_executable(playlist-editor-tests tests/playlist_editor.cpp)
-  target_link_libraries(playlist-editor-tests PRIVATE playlist-core)
-  add_test(NAME playlist-editor-tests COMMAND playlist-editor-tests)
-  add_executable(directory-resolver-tests tests/directory_resolver.cpp)
-  target_link_libraries(directory-resolver-tests PRIVATE playlist-filesystem playlist-core)
-  add_test(NAME directory-resolver-tests COMMAND directory-resolver-tests)
-endif()
-if(BUILD_TESTING AND BUILD_METADATA_PROVIDER)
-  add_executable(metadata-provider-tests tests/metadata_provider.cpp)
-  target_link_libraries(metadata-provider-tests PRIVATE playlist-ffmpeg)
-  add_test(NAME metadata-provider-tests COMMAND metadata-provider-tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-endif()
-if(BUILD_PREVIEW OR BUILD_TESTING)
-  add_library(playlist-simulated-player tools/mplflow-preview/simulated_player.cpp)
-  target_link_libraries(playlist-simulated-player PUBLIC playlist-player-port PRIVATE Threads::Threads)
-endif()
-if(BUILD_TESTING)
-  add_executable(simulated-player-tests tests/simulated_player.cpp)
-  target_link_libraries(simulated-player-tests PRIVATE playlist-simulated-player Threads::Threads)
-  add_test(NAME simulated-player-tests COMMAND simulated-player-tests)
-  set_tests_properties(simulated-player-tests PROPERTIES TIMEOUT 10)
-endif()
-if(BUILD_PREVIEW OR BUILD_OBS_QT_EDITOR)
-  find_package(Qt6 REQUIRED COMPONENTS Widgets)
-  add_library(playlist-qt STATIC src/adapters/qt/playlist_model.cpp src/adapters/qt/playlist_window.cpp)
-  target_link_libraries(playlist-qt PUBLIC playlist-application Qt6::Widgets)
-  if(BUILD_TESTING)
-    find_package(Qt6 REQUIRED COMPONENTS Test)
-    add_executable(qt-playlist-model-tests tests/qt_playlist_model.cpp)
-    target_link_libraries(qt-playlist-model-tests PRIVATE playlist-qt playlist-mock-player Qt6::Test)
-    add_test(NAME qt-playlist-model-tests COMMAND qt-playlist-model-tests)
-    set_tests_properties(qt-playlist-model-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  endif()
-endif()
+
 if(BUILD_OBS_QT_EDITOR)
   find_package(obs-frontend-api CONFIG REQUIRED)
   target_sources(obs-mplflow PRIVATE src/adapters/obs/obs_frontend.cpp)
   target_link_libraries(obs-mplflow PRIVATE playlist-qt OBS::obs-frontend-api)
   target_compile_definitions(obs-mplflow PRIVATE PLAYLIST_OBS_QT_EDITOR)
 endif()
+
+if(BUILD_PREVIEW OR BUILD_TESTING)
+  add_library(playlist-simulated-player tools/mplflow-preview/simulated_player.cpp)
+  target_link_libraries(playlist-simulated-player
+    PUBLIC playlist-player-port
+    PRIVATE Threads::Threads)
+endif()
+
 if(BUILD_PREVIEW)
   add_executable(mplflow-preview tools/mplflow-preview/main.cpp)
-  target_link_libraries(mplflow-preview PRIVATE playlist-qt playlist-persistence playlist-discovery-worker playlist-simulated-player)
+  target_link_libraries(mplflow-preview
+    PRIVATE playlist-qt playlist-persistence playlist-discovery-worker playlist-simulated-player)
   if(BUILD_JSON_CODEC)
     target_link_libraries(mplflow-preview PRIVATE playlist-json-codec)
     target_compile_definitions(mplflow-preview PRIVATE PLAYLIST_HAVE_JSON)
   endif()
 endif()
 
+# Installation and verification
+# -----------------------------
+
 if(BUILD_OBS_PLUGIN)
   include(cmake/InstallObsModule.cmake)
   mplflow_install_obs_module(obs-mplflow "${libobs_VERSION}")
 endif()
 
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_test(NAME installation-contract-tests
-    COMMAND ${CMAKE_COMMAND}
-      "-DPROJECT_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-      "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/installation-contract"
-      "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
-      "-DTEST_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installation/contract.cmake")
-endif()
-
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  # The release-generator test uses local curl/makepkg doubles and real hashing.
-  find_program(MPLFLOW_BASH bash)
-  if(MPLFLOW_BASH)
-    add_test(NAME release-preparation-contract-tests
-      COMMAND "${MPLFLOW_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/packaging/prepare_release.sh"
-        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/aur/prepare-release.sh")
-  endif()
-endif()
-
 if(BUILD_TESTING)
-  # The example is optional and has no Lua dependency in the plugin itself.
-  find_program(MPLFLOW_LUA NAMES luajit lua lua5.4 lua5.3 lua5.2 lua5.1)
-  if(MPLFLOW_LUA)
-    add_test(NAME scripting-overlay-contract-tests
-      COMMAND "${MPLFLOW_LUA}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/overlay.lua"
-        "${CMAKE_CURRENT_SOURCE_DIR}/examples/mplflow-overlay.lua")
-  endif()
+  include(cmake/Testing.cmake)
 endif()

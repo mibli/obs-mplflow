@@ -4,6 +4,7 @@
 #include "adapters/obs/obs_player.hpp"
 #include "application/playback/playback_controller.hpp"
 #include "support/obs/fake_obs.hpp"
+#include "support/test_paths.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -34,7 +35,7 @@ struct Fixture {
     }
 
     void load(PlaybackToken token, PlayerOptions options = {}) {
-        player.load({token, LocalFile{"/music/track.flac"}, options});
+        player.load({token, LocalFile{test::absolute_path("music/track.flac")}, options});
         fake_obs::tick();
     }
 
@@ -73,7 +74,7 @@ void load_and_transport() {
     // Contract: resource setup is deferred to the video tick. Readiness is
     // observed output, not the Media Source's optimistic PLAYING state.
     Fixture f;
-    f.player.load({11, LocalFile{"/music/track.flac"}, {true, true, 150}});
+    f.player.load({11, LocalFile{test::absolute_path("music/track.flac")}, {true, true, 150}});
     check(f.player.status().state == PlayerState::loading && fake_obs::source_count() == 0,
           "Load is queued and loading is published without OBS access");
     f.player.pause();
@@ -82,7 +83,9 @@ void load_and_transport() {
     check(std::get<std::string>(source.initial.at("local_file")).empty() &&
               source.subscribed_before_update,
           "Subscribe to private source before supplying a resource");
-    check(std::get<std::string>(source.settings.at("local_file")) == "/music/track.flac" &&
+    const auto expected_path = test::absolute_path("music/track.flac").u8string();
+    check(std::get<std::string>(source.settings.at("local_file")) ==
+                  std::string(expected_path.begin(), expected_path.end()) &&
               std::get<std::string>(source.settings.at("ffmpeg_options")) ==
                   "protocol_whitelist=file" &&
               std::get<bool>(source.settings.at("hw_decode")) &&
@@ -137,7 +140,7 @@ void retirement_and_replacement() {
     f.load(1);
     f.ready(0);
     f.player.seek(3s);
-    f.player.load({2, LocalFile{"/music/track.flac"}, {}});
+    f.player.load({2, LocalFile{test::absolute_path("music/track.flac")}, {}});
     fake_obs::ended(0);
     fake_obs::tick();
     const auto& old = fake_obs::source(0);
@@ -161,7 +164,7 @@ void retirement_and_replacement() {
     fake_obs::tick();
     check(f.events.size() == count && fake_obs::source(1).releases == 1,
           "No terminal notification after manual retirement");
-    f.player.load({3, LocalFile{"/music/track.flac"}, {}});
+    f.player.load({3, LocalFile{test::absolute_path("music/track.flac")}, {}});
     f.player.stop();
     fake_obs::tick();
     check(fake_obs::source_count() == 2, "Stop cancels a load not yet processed by OBS");
@@ -174,7 +177,8 @@ void stale_sample() {
     f.load(1);
     f.ready(0);
     fake_obs::source(0).position = 2000;
-    fake_obs::before_duration([&] { f.player.load({2, LocalFile{"/music/track.flac"}, {}}); });
+    fake_obs::before_duration(
+        [&] { f.player.load({2, LocalFile{test::absolute_path("music/track.flac")}, {}}); });
     fake_obs::tick();
     check(f.player.status().state == PlayerState::loading && f.events.back().token == 2,
           "In-flight status does not overwrite the replacement load");
@@ -291,7 +295,8 @@ void stale_terminal_publication() {
     f.load(1);
     f.ready(0);
     fake_obs::ended(0);
-    fake_obs::before_release([&] { f.player.load({2, LocalFile{"/music/track.flac"}, {}}); });
+    fake_obs::before_release(
+        [&] { f.player.load({2, LocalFile{test::absolute_path("music/track.flac")}, {}}); });
     fake_obs::tick();
     check(f.player.status().state == PlayerState::loading && f.events.back().token == 2,
           "Replacement loading status survives terminal cleanup");
@@ -445,7 +450,7 @@ void remote_terminal_and_replacement() {
     f.failed(4);
     load(5);
     f.ready(4, 0ms, 3s);
-    f.player.load({6, LocalFile{"/music/track.flac"}, {}});
+    f.player.load({6, LocalFile{test::absolute_path("music/track.flac")}, {}});
     fake_obs::ended(4);
     fake_obs::tick();
     fake_obs::ended(4);
@@ -488,8 +493,8 @@ void independent_instances_and_unknown_duration() {
     // Contract: sources may reuse numeric tokens, but share no attempt state.
     Fixture a;
     Fixture b;
-    a.player.load({1, LocalFile{"/music/a.wav"}, {}});
-    b.player.load({1, LocalFile{"/music/b.wav"}, {}});
+    a.player.load({1, LocalFile{test::absolute_path("music/a.wav")}, {}});
+    b.player.load({1, LocalFile{test::absolute_path("music/b.wav")}, {}});
     fake_obs::tick();
     auto& first = fake_obs::source(0);
     first.state = OBS_MEDIA_STATE_PLAYING;
@@ -518,7 +523,7 @@ void controller_rejects_unverified_end_by_default() {
     // an ambiguous libobs terminal observation cannot complete a session.
     auto player = std::make_unique<ObsPlayer>();
     auto playlist = std::make_shared<const Playlist>(
-        std::vector<Entry>{MediaItem{1, LocalFile{"/music/a.wav"}, {}}});
+        std::vector<Entry>{MediaItem{1, LocalFile{test::absolute_path("music/a.wav")}, {}}});
     PlaybackController controller{playlist, std::move(player), {}, {}, {false, false, 1}};
     const auto drain = [&] {
         while (controller.step()) {
@@ -548,8 +553,9 @@ void controller_accepts_unverified_end_only_when_enabled() {
     // Contract: the production adapter supplies evidence, the application
     // explicitly decides whether that evidence can satisfy a completion limit.
     auto player = std::make_unique<ObsPlayer>();
-    auto playlist = std::make_shared<const Playlist>(std::vector<Entry>{
-        MediaItem{1, LocalFile{"/music/a.wav"}, {}}, MediaItem{2, LocalFile{"/music/b.wav"}, {}}});
+    auto playlist = std::make_shared<const Playlist>(
+        std::vector<Entry>{MediaItem{1, LocalFile{test::absolute_path("music/a.wav")}, {}},
+                           MediaItem{2, LocalFile{test::absolute_path("music/b.wav")}, {}}});
     PlaybackController controller{
         playlist, std::move(player),          {}, {}, {false, true, 1}, {}, {}, {},
         {},       UnverifiedEndPolicy::accept};
@@ -597,7 +603,7 @@ void controller_mixed_remote_playlist() {
     auto playlist = std::make_shared<const Playlist>(
         std::vector<Entry>{MediaItem{1, RemoteMedia{"https://example.invalid/bad"}, {}},
                            MediaItem{2, RemoteMedia{"http://example.invalid/live"}, {}},
-                           MediaItem{3, LocalFile{"/music/track.flac"}, {}}});
+                           MediaItem{3, LocalFile{test::absolute_path("music/track.flac")}, {}}});
     PlaybackController controller{
         playlist, std::make_unique<ObsPlayer>(), {}, {}, {false, false, 1}, {}, {}, {},
         {},       UnverifiedEndPolicy::accept};

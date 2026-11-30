@@ -92,6 +92,20 @@ void nested_files() {
           "Recursive flattened order");
 }
 
+void unicode_files() {
+    // Contract: discovery preserves Unicode path components in the native
+    // filesystem representation, including directories with spaces.
+    Fixture f;
+    const fs::path directory(u8"\u017bar i echo");
+    const fs::path name(u8"\u015bcie\u017cka.MP3");
+    fs::create_directory(f.root / directory);
+    f.file(directory / name);
+    resolver::ScanOptions options;
+    options.recursive = true;
+    check(scan(f.root, options) == std::vector<fs::path>{f.root / directory / name},
+          "Unicode filename and parent survive recursive discovery");
+}
+
 void scan_failures() {
     // Contract: an empty directory is successful; missing paths and non-directories fail.
     Fixture f;
@@ -156,6 +170,7 @@ int main() {
         {"Ordered files and extension policy", ordered_files},
         {"Equivalent root spellings", root_aliases},
         {"Shallow and recursive scanning", nested_files},
+        {"Unicode filenames and directory components", unicode_files},
         {"Empty success and scan failures", scan_failures},
         {"Symlink exclusion", symlink_policy},
         {"Directory refresh integration", refresh_integration},

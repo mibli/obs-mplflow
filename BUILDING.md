@@ -89,7 +89,7 @@ that directory, then run `makepkg -si` in the generated directory as your normal
 user. Close OBS before installing/upgrading and remove the old manual module
 first. See `packaging/aur/README.md` in the source tree for dependencies,
 clean-chroot testing, uninstallation and the release/AUR submission checklist.
-The package is not yet published on the AUR. Use the same system libobs, Qt and
+The package is available on the [AUR](https://aur.archlinux.org/packages/obs-mplflow). Use the same system libobs, Qt and
 FFmpeg as the installed OBS; rebuild after ABI-changing upgrades.
 
 ## Developer builds
@@ -103,6 +103,47 @@ ctest --test-dir build-core --output-on-failure
 ```
 
 Enable `BUILD_JSON_CODEC` for persistence and source integration tests. Test both values of `OBS_ACCEPT_UNVERIFIED_ENDS`. The isolated `BUILD_OBS_PLAYER` target needs libobs; the loadable module also needs JSON. With `BUILD_OBS_QT_EDITOR=OFF` the module has no manager or frontend scene automation. The fake OBS API is test-only and cannot establish actual SDK compatibility.
+
+## Portable core presets and CI
+
+The dependency-free contracts can also be built with the checked-in CMake
+presets. On Linux, install Ninja and a C++20 compiler and run:
+
+```sh
+cmake --preset linux-core
+cmake --build --preset linux-core --parallel
+ctest --preset linux-core
+```
+
+On Windows x64, install Visual Studio 2022 with the Desktop development with
+C++ workload and Windows SDK, and CMake 3.21 or newer (required by the VS 2022
+generator). From a terminal in the source directory:
+
+```powershell
+cmake --preset windows-core
+cmake --build --preset windows-core --parallel
+ctest --preset windows-core
+```
+
+Both presets disable Qt, FFmpeg, Boost.JSON and the real OBS targets. They
+still build the production playback adapter against the test-only OBS double.
+Windows uses the Release configuration of a multi-config generator; Linux
+uses a single-config Release Ninja build. Linux-only installation and AUR
+contracts are not registered on Windows. The GitHub Actions core workflow
+runs these same commands on pushes and pull requests.
+
+Synthetic test paths use `tests/support/test_paths.hpp`; real filesystem tests
+use temporary directories. The Windows-specific persistence cases check UNC
+and drive-relative semantics without accessing a network share. MSVC builds
+use `/utf-8` for source and execution character sets. A passing core CI run
+does not establish Windows OBS plugin compatibility. Full SDK acquisition,
+JSON/Qt/FFmpeg Windows verification and Windows installation are subsequent
+increments. Existing explicit CMake options and Linux package builds are unchanged.
+
+The root `CMakeLists.txt` declares options, portable libraries, adapters and
+composition roots in dependency order. `cmake/Testing.cmake` registers the
+contracts after production targets exist; `cmake/InstallObsModule.cmake`
+contains installation layout selection.
 
 ## Remote playback smoke test
 

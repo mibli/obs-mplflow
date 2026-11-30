@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/playlist.hpp"
+#include "support/test_paths.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -17,15 +18,18 @@ void check(bool condition, std::string_view description) {
     }
 }
 
-MediaItem file(ItemId id, const char* path) {
+MediaItem file(ItemId id, const std::filesystem::path& path) {
     return {id, LocalFile{path}, {}};
 }
 
 void flattened_access() {
     // Contract: folders contribute their children in order; empty folders contribute nothing.
-    const Playlist playlist({file(1, "/music/a.mp3"),
-                             DirectoryEntry{2, "/music", {file(3, "/music/b.mp3")}},
-                             DirectoryEntry{4, "/empty", {}}, file(5, "/music/a.mp3")});
+    const Playlist playlist({file(1, test::absolute_path("music/a.mp3")),
+                             DirectoryEntry{2,
+                                            test::absolute_path("music"),
+                                            {file(3, test::absolute_path("music/b.mp3"))}},
+                             DirectoryEntry{4, test::absolute_path("empty"), {}},
+                             file(5, test::absolute_path("music/a.mp3"))});
     check(playlist.size() == 3, "Only playable items count");
     check(playlist.at(0) && playlist.at(0)->id == 1, "First standalone item");
     check(playlist.at(1) && playlist.at(1)->id == 3, "Directory child follows standalone item");
@@ -38,7 +42,7 @@ void flattened_access() {
 
 void display_names() {
     // Contract: embedded title takes precedence, with filename/URL as fallback.
-    auto item = file(1, "/music/a.mp3");
+    auto item = file(1, test::absolute_path("music/a.mp3"));
     check(item.display_name() == "a.mp3", "Filename fallback");
     item.metadata.title = "A";
     check(item.display_name() == "A", "Embedded title takes precedence");
@@ -48,10 +52,13 @@ void display_names() {
 
 void refreshed_identity() {
     // Contract: a new revision may change indices but does not mutate an older snapshot.
-    const auto a = file(1, "/music/a.mp3");
-    const auto b = file(3, "/music/b.mp3");
-    const Playlist original({a, DirectoryEntry{2, "/music", {b}}});
-    const Playlist refreshed({a, DirectoryEntry{2, "/music", {file(4, "/music/new.mp3"), b}}});
+    const auto a = file(1, test::absolute_path("music/a.mp3"));
+    const auto b = file(3, test::absolute_path("music/b.mp3"));
+    const Playlist original({a, DirectoryEntry{2, test::absolute_path("music"), {b}}});
+    const Playlist refreshed(
+        {a, DirectoryEntry{2,
+                           test::absolute_path("music"),
+                           {file(4, test::absolute_path("music/new.mp3")), b}}});
     check(original.index_of(3) == 1, "Old revision retains original position");
     check(refreshed.index_of(3) == 2, "Same identity moves in refreshed revision");
 }
@@ -65,12 +72,13 @@ void empty_playlist() {
 
 void unique_identity() {
     // Contract: IDs identify occurrences, not paths; duplicates and zero are invalid.
-    const auto a = file(1, "/music/a.mp3");
-    const auto b = file(2, "/music/a.mp3");
+    const auto a = file(1, test::absolute_path("music/a.mp3"));
+    const auto b = file(2, test::absolute_path("music/a.mp3"));
     check(Playlist({a, b}).size() == 2, "Duplicate paths with distinct IDs are valid");
     for (const auto& entries :
-         {std::vector<Entry>{a, a}, std::vector<Entry>{file(0, "/music/zero.mp3")},
-          std::vector<Entry>{a, DirectoryEntry{3, "/music", {a}}}}) {
+         {std::vector<Entry>{a, a},
+          std::vector<Entry>{file(0, test::absolute_path("music/zero.mp3"))},
+          std::vector<Entry>{a, DirectoryEntry{3, test::absolute_path("music"), {a}}}}) {
         bool rejected = false;
         try {
             const Playlist invalid(entries);

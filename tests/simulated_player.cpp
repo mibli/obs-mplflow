@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "../tools/mplflow-preview/simulated_player.hpp"
+#include "support/test_paths.hpp"
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
@@ -30,7 +31,7 @@ void preview_backend_contract() {
         }
         changed.notify_all();
     });
-    player.load({1, LocalFile{"/music/a.mp3"}, {}});
+    player.load({1, LocalFile{test::absolute_path("music/a.mp3")}, {}});
     player.pause();
     check(player.status().state == PlayerState::paused && player.status().duration == 180s,
           "Local simulation is pausable and has a synthetic duration");

@@ -1,0 +1,60 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "core-base",
+      "hidden": true,
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "BUILD_PREVIEW": "OFF",
+        "BUILD_METADATA_PROVIDER": "OFF",
+        "BUILD_JSON_CODEC": "OFF",
+        "BUILD_OBS_PLAYER": "OFF",
+        "BUILD_OBS_PLUGIN": "OFF",
+        "BUILD_OBS_QT_EDITOR": "OFF"
+      }
+    },
+    {
+      "name": "linux-core",
+      "inherits": "core-base",
+      "displayName": "Linux core contracts (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-core",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-core",
+      "inherits": "core-base",
+      "displayName": "Windows x64 core contracts (MSVC 2022)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/windows-core"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-core",
+      "configurePreset": "linux-core"
+    },
+    {
+      "name": "windows-core",
+      "configurePreset": "windows-core",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-core",
+      "configurePreset": "linux-core",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-core",
+      "configurePreset": "windows-core",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

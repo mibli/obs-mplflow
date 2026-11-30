@@ -3,6 +3,7 @@
 
 #include "application/persistence/configuration.hpp"
 #include "support/mock_player.hpp"
+#include "support/test_paths.hpp"
 #ifdef PLAYLIST_HAVE_JSON
 #include "adapters/persistence/json_codec.hpp"
 #endif
@@ -30,26 +31,20 @@ template <class F> void rejects(F action) {
     }
     throw std::runtime_error("Expected invalid configuration rejection");
 }
-std::filesystem::path absolute(std::u8string_view suffix) {
-#ifdef _WIN32
-    return std::filesystem::path(u8"C:/") / std::filesystem::path(suffix);
-#else
-    return std::filesystem::path(u8"/") / std::filesystem::path(suffix);
-#endif
-}
+
 Configuration example() {
     Metadata tags;
     tags.title = "Not persisted";
     tags.duration = 9s;
     return {std::make_shared<const Playlist>(std::vector<Entry>{
-                MediaItem{1, LocalFile{absolute(u8"music/Żar.mp3")}, tags},
+                MediaItem{1, LocalFile{test::absolute_path(u8"music/Żar.mp3")}, tags},
                 DirectoryEntry{2,
-                               absolute(u8"music/sub"),
-                               {{3, LocalFile{absolute(u8"music/sub/a.mp3")}, tags},
-                                {4, LocalFile{absolute(u8"music/sub/b.mp3")}, tags}},
+                               test::absolute_path(u8"music/sub"),
+                               {{3, LocalFile{test::absolute_path(u8"music/sub/a.mp3")}, tags},
+                                {4, LocalFile{test::absolute_path(u8"music/sub/b.mp3")}, tags}},
                                true},
                 MediaItem{5, RemoteMedia{"https://example.invalid/a?x=1&y=2"}, tags},
-                MediaItem{6, LocalFile{absolute(u8"music/Żar.mp3")}, tags}}),
+                MediaItem{6, LocalFile{test::absolute_path(u8"music/Żar.mp3")}, tags}}),
             100,
             {true, true, 2},
             {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::current_item, true},
@@ -145,7 +140,7 @@ void capture_and_restore() {
     check(controller->snapshot().playlist->at(2)->metadata.title == "New tags",
           "Capture leaves live snapshot unchanged");
     auto next = restore(saved, std::make_unique<MockPlayer>());
-    next->post(EditCommand{InsertMedia{0, LocalFile{absolute(u8"new.mp3")}}});
+    next->post(EditCommand{InsertMedia{0, LocalFile{test::absolute_path(u8"new.mp3")}}});
     drain(*next);
     check(next->snapshot().playlist->at(0)->id == 101,
           "IDs continue beyond deleted historical identities");
@@ -171,10 +166,10 @@ void refreshed_checkpoint() {
         drain(*controller);
         check(!player->request() && controller->snapshot().waiting_for_discovery,
               "Automatic activation waits for fresh scan");
-        std::vector<std::filesystem::path> paths{absolute(u8"music/sub/a.mp3"),
-                                                 absolute(u8"music/sub/new.mp3")};
+        std::vector<std::filesystem::path> paths{test::absolute_path(u8"music/sub/a.mp3"),
+                                                 test::absolute_path(u8"music/sub/new.mp3")};
         if (survives)
-            paths.push_back(absolute(u8"music/sub/b.mp3"));
+            paths.push_back(test::absolute_path(u8"music/sub/b.mp3"));
         discovery->scan(std::move(paths));
         drain(*controller);
         const auto state = controller->snapshot();
@@ -212,8 +207,40 @@ void validation() {
     bad = cfg;
     bad.last_item.reset();
     bad.playlist = std::make_shared<const Playlist>(
-        std::vector<Entry>{MediaItem{1, LocalFile{absolute(u8"music/../a.mp3")}, {}}});
+        std::vector<Entry>{MediaItem{1, LocalFile{test::absolute_path(u8"music/../a.mp3")}, {}}});
     validate(bad);
+}
+void native_path_validation() {
+    // Contract: synthetic paths are native absolute paths. Validation is
+    // lexical: it rejects relative locators without requiring media to exist.
+    const auto root = test::absolute_path("music");
+    const auto file = root / std::filesystem::path(u8"żar.mp3");
+    check(root.is_absolute() && file.is_absolute() && file.parent_path() == root,
+          "Portable fixture root and composed path are absolute");
+    rejects([&] { (void)test::absolute_path(root); });
+    auto cfg = example();
+    cfg.last_item.reset();
+    const auto set_path = [&](const std::filesystem::path& path) {
+        cfg.playlist =
+            std::make_shared<const Playlist>(std::vector<Entry>{MediaItem{1, LocalFile{path}, {}}});
+    };
+    set_path(file);
+    validate(cfg);
+#ifdef _WIN32
+    // A drive-relative path and a root-relative path are not fully qualified.
+    for (const auto* path : {"C:music/a.mp3", "/music/a.mp3"}) {
+        set_path(path);
+        rejects([&] { validate(cfg); });
+    }
+    const std::filesystem::path unc(u8"//server/share/music/\u017bar.mp3");
+    set_path(unc);
+    validate(cfg);
+#ifdef PLAYLIST_HAVE_JSON
+    const auto restored = json::deserialize(json::serialize(cfg));
+    check(std::get<LocalFile>(restored.playlist->at(0)->location).path == unc,
+          "UNC locator round trips without network access");
+#endif
+#endif
 }
 #ifdef PLAYLIST_HAVE_JSON
 void roundtrip() {
@@ -228,7 +255,8 @@ void roundtrip() {
           "64-bit ID survives JSON");
     check(loaded.playlist->size() == 5 && loaded.last_item == 4,
           "Cached child identities and duplicate locators survive");
-    check(std::get<LocalFile>(loaded.playlist->at(0)->location).path == absolute(u8"music/Żar.mp3"),
+    check(std::get<LocalFile>(loaded.playlist->at(0)->location).path ==
+              test::absolute_path(u8"music/Żar.mp3"),
           "Unicode path survives");
     check(loaded.playlist->at(0)->metadata.title.empty(), "Metadata excluded from JSON");
     check(std::get<RemoteMedia>(loaded.playlist->at(3)->location).url ==
@@ -305,6 +333,7 @@ int main() {
         {"Capture and restore only configuration and selection", capture_and_restore},
         {"Fresh startup discovery validates cached checkpoint", refreshed_checkpoint},
         {"Configuration validation and absolute path policy", validation},
+        {"Native absolute path semantics and synthetic fixtures", native_path_validation},
 #ifdef PLAYLIST_HAVE_JSON
         {"Versioned JSON round trip and lossless 64-bit IDs", roundtrip},
         {"All lifecycle policy combinations and out-of-range speed round trip",

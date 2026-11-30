@@ -4,6 +4,7 @@
 #include "adapters/discovery/worker.hpp"
 #include "application/playback/runtime_access.hpp"
 #include "support/mock_player.hpp"
+#include "support/test_paths.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -122,14 +123,14 @@ void discovery_wakes_runtime() {
     auto worker =
         discovery::make_worker([](const discovery::Request& request) -> discovery::Outcome {
             if (std::holds_alternative<discovery::Scan>(request.operation)) {
-                return std::vector<std::filesystem::path>{"/music/a.mp3"};
+                return std::vector<std::filesystem::path>{test::absolute_path("music/a.mp3")};
             }
             Metadata metadata;
             metadata.title = "Discovered title";
             return metadata;
         });
     ControllerRuntime runtime(
-        make_controller({DirectoryEntry{1, "/music", {}}}, std::move(worker)));
+        make_controller({DirectoryEntry{1, test::absolute_path("music"), {}}}, std::move(worker)));
     auto discovered = await(runtime, [](const auto& s) {
         return s.playlist->size() == 1 && s.pending_discovery.empty();
     });
@@ -264,7 +265,8 @@ void detachable_editor_access() {
     auto runtime = std::make_shared<ControllerRuntime>(make_controller());
     auto access = std::make_shared<RuntimeAccess>(runtime);
     check(access->connected(), "Editor capability initially connected");
-    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}}),
+    check(access->post(EditCommand{
+              InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/a.mp3")}}}),
           "Editor posts to the existing runtime");
     const auto fence = access->post_fence();
     check(fence.has_value(), "Editor fence accepted");
@@ -285,7 +287,8 @@ void expired_editor_access() {
     // access handle cannot resurrect a runtime and returns its last observed state.
     auto runtime = std::make_shared<ControllerRuntime>(make_controller());
     auto access = std::make_shared<RuntimeAccess>(runtime);
-    check(access->post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/expired.mp3"}}}),
+    check(access->post(EditCommand{
+              InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/expired.mp3")}}}),
           "Edit accepted before owner expiration");
     const auto published = await(*runtime, [](const auto& s) { return s.playlist->size() == 1; });
     check(access->snapshot() == published, "Access caches an observed publication");
@@ -303,7 +306,8 @@ void fence_acknowledges_prior_commands() {
     // Contract: A runtime-owned fence acknowledges earlier commands in order,
     // without letting callers forge fence IDs or implying that pending I/O is done.
     ControllerRuntime runtime(make_controller());
-    check(runtime.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}}),
+    check(runtime.post(EditCommand{
+              InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/a.mp3")}}}),
           "Edit accepted");
     check(runtime.post(SetPlayerOptions{{false, false, 150}}), "Settings accepted");
     const auto fence = runtime.post_fence();

@@ -15,6 +15,7 @@ The named cases and comments in `tests/` are the executable specification. This 
 | Discovery | Async results correlated to identity/request; failed scan retains cache; successful empty scan clears children | discovery-tests, directory-resolver-tests, playback-controller-tests |
 | Runtime | Serialized commands, immutable snapshots, fences, synchronized weak access detachment | controller-runtime-tests |
 | Timing | Unknown duration stays unknown; remaining estimates do not determine completion; display labels share quantized playback sample | timing-tests, qt-playlist-model-tests |
+| Native paths | Synthetic fixtures are absolute on the host; relative paths rejected; Unicode discovery preserved; Windows UNC locators round trip without I/O | persistence-tests, directory-resolver-tests |
 | Persistence | Identity and high-water mark restored; invalid configuration rejected; acknowledged state serialized | persistence-tests, obs-source-contract-tests |
 | OBS | Independent source lifetimes; deferred decoder commands, observed readiness, stale-token rejection, audio forwarding and delegated rendering | obs-player-contract-tests, obs-source-contract-tests |
 | Remote media | Exact URL/identity persistence; network-mode decoder at 100%; no seeking or background metadata probe; unknown duration retained; timeout/failure/ambiguous end use existing accounting; old callbacks cannot affect replacements | persistence-tests, discovery-tests, obs-player-contract-tests, obs-source-contract-tests |

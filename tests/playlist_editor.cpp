@@ -3,6 +3,7 @@
 
 #include "core/playlist_editor.hpp"
 #include "core/playback_order.hpp"
+#include "support/test_paths.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -29,15 +30,17 @@ template <typename Operation> void rejects(Operation operation) {
     throw std::runtime_error("Invalid operation was accepted");
 }
 
-MediaItem file(ItemId id, const char* path) {
+MediaItem file(ItemId id, const std::filesystem::path& path) {
     return {id, LocalFile{path}, {}};
 }
 
 void configured_edits() {
     // Contract: edits address top-level entries by ID and preserve all surviving
     // occurrence identities; move destinations are final top-level positions.
-    const Playlist original({file(1, "/a"), DirectoryEntry{2, "/dir", {file(3, "/dir/b")}}});
-    const auto added = edit::insert(original, 1, file(4, "/a"));
+    const Playlist original(
+        {file(1, test::absolute_path("a")),
+         DirectoryEntry{2, test::absolute_path("dir"), {file(3, test::absolute_path("dir/b"))}}});
+    const auto added = edit::insert(original, 1, file(4, test::absolute_path("a")));
     const auto moved = edit::move(added, 2, 0);
     const auto removed = edit::remove(moved, 1);
     check(original.size() == 2, "Original unchanged");
@@ -52,20 +55,24 @@ void configured_edits() {
 void locator_edits() {
     // Contract: unchanged locators preserve identity and metadata; changed
     // locators replace the occurrence, avoiding stale playback/probe results.
-    auto media = file(1, "/a");
+    auto media = file(1, test::absolute_path("a"));
     media.metadata.title = "Original";
-    const Playlist original({media, DirectoryEntry{2, "/dir", {file(3, "/dir/b")}}});
-    const auto same = edit::configure_media(original, 1, 0, LocalFile{"/a"});
+    const Playlist original(
+        {media,
+         DirectoryEntry{2, test::absolute_path("dir"), {file(3, test::absolute_path("dir/b"))}}});
+    const auto same = edit::configure_media(original, 1, 0, LocalFile{test::absolute_path("a")});
     check(same.at(0)->id == 1 && same.at(0)->metadata.title == "Original", "No-op retains data");
     const auto changed =
         edit::configure_media(original, 1, 4, RemoteMedia{"https://example.org/a"});
     check(changed.at(0)->id == 4 && changed.at(0)->metadata.title.empty(), "New media identity");
-    const auto folder = edit::configure_directory(changed, 2, 5, "/other");
+    const auto folder = edit::configure_directory(changed, 2, 5, test::absolute_path("other"));
     check(folder.size() == 1 && !folder.index_of(3), "Changed directory clears old children");
     check(std::get<DirectoryEntry>(folder.entries()[1]).id == 5, "New folder identity");
-    check(edit::configure_directory(original, 2, 0, "/dir").index_of(3) == 1,
+    check(edit::configure_directory(original, 2, 0, test::absolute_path("dir")).index_of(3) == 1,
           "Same folder retained");
-    rejects([&] { (void)edit::configure_media(original, 1, 1, LocalFile{"/new"}); });
+    rejects([&] {
+        (void)edit::configure_media(original, 1, 1, LocalFile{test::absolute_path("new")});
+    });
     rejects([&] { (void)edit::update_metadata(changed, 1, {}); });
     rejects([&] { (void)edit::refresh_directory(folder, 2, {}, [] { return 6; }); });
 }
@@ -73,12 +80,16 @@ void locator_edits() {
 void refresh_identity() {
     // Contract: successful refresh follows resolver ordering, retains surviving
     // paths and metadata, and assigns fresh IDs to newly discovered paths.
-    auto b = file(3, "/dir/b");
+    auto b = file(3, test::absolute_path("dir/b"));
     b.metadata.artist = "Artist";
-    const Playlist original({file(1, "/dir/b"), DirectoryEntry{2, "/dir", {b, file(4, "/dir/c")}}});
+    const Playlist original({file(1, test::absolute_path("dir/b")),
+                             DirectoryEntry{2,
+                                            test::absolute_path("dir"),
+                                            {b, file(4, test::absolute_path("dir/c"))}}});
     ItemId next_id = 5;
     const auto allocate = [&] { return next_id++; };
-    const std::filesystem::path paths[] = {"/dir/a", "/dir/b"};
+    const std::filesystem::path paths[] = {test::absolute_path("dir/a"),
+                                           test::absolute_path("dir/b")};
     const auto refreshed = edit::refresh_directory(original, 2, paths, allocate);
     check(refreshed.at(0)->id == 1, "Standalone duplicate unaffected");
     check(refreshed.at(1)->id == 5, "New file receives new ID");
@@ -97,16 +108,21 @@ void refresh_identity() {
 void invalid_edits() {
     // Contract: directory children cannot be structurally edited individually;
     // invalid positions and identities are rejected without changing the source.
-    const Playlist original({file(1, "/a"), DirectoryEntry{2, "/dir", {file(3, "/dir/b")}}});
+    const Playlist original(
+        {file(1, test::absolute_path("a")),
+         DirectoryEntry{2, test::absolute_path("dir"), {file(3, test::absolute_path("dir/b"))}}});
     rejects([&] { (void)edit::remove(original, 3); });
     rejects([&] { (void)edit::move(original, 3, 0); });
-    rejects([&] { (void)edit::configure_media(original, 3, 4, LocalFile{"/new"}); });
-    rejects([&] { (void)edit::insert(original, 3, file(4, "/new")); });
+    rejects([&] {
+        (void)edit::configure_media(original, 3, 4, LocalFile{test::absolute_path("new")});
+    });
+    rejects([&] { (void)edit::insert(original, 3, file(4, test::absolute_path("new"))); });
     rejects([&] { (void)edit::move(original, 1, 2); });
-    rejects([&] { (void)edit::insert(original, 0, file(3, "/new")); });
+    rejects([&] { (void)edit::insert(original, 0, file(3, test::absolute_path("new"))); });
     rejects([&] { (void)edit::update_metadata(original, 2, {}); });
-    const std::filesystem::path duplicate[] = {"/dir/a", "/dir/a"};
-    const std::filesystem::path new_path[] = {"/dir/a"};
+    const std::filesystem::path duplicate[] = {test::absolute_path("dir/a"),
+                                               test::absolute_path("dir/a")};
+    const std::filesystem::path new_path[] = {test::absolute_path("dir/a")};
     int calls = 0;
     rejects([&] {
         (void)edit::refresh_directory(original, 2, duplicate, [&] {
@@ -122,7 +138,9 @@ void invalid_edits() {
 void metadata_edits() {
     // Contract: metadata can be updated for any playable occurrence, without
     // changing membership, ordering or identity, including directory children.
-    const Playlist original({file(1, "/a"), DirectoryEntry{2, "/dir", {file(3, "/dir/b")}}});
+    const Playlist original(
+        {file(1, test::absolute_path("a")),
+         DirectoryEntry{2, test::absolute_path("dir"), {file(3, test::absolute_path("dir/b"))}}});
     Metadata tags;
     tags.title = "New title";
     tags.duration = std::chrono::seconds(12);
@@ -146,7 +164,8 @@ std::vector<ItemId> ids(const Playlist& playlist) {
 void reconcile_after_edit() {
     // Contract: the controller can reconcile independently after a mutation;
     // removing the current occurrence does not erase the traversal cursor.
-    const Playlist original({file(1, "/a"), file(2, "/b"), file(3, "/c")});
+    const Playlist original({file(1, test::absolute_path("a")), file(2, test::absolute_path("b")),
+                             file(3, test::absolute_path("c"))});
     PlaybackOrder order(42);
     order.reset(ids(original));
     check(order.next() == 1, "First item selected");

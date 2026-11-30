@@ -3,6 +3,7 @@
 
 #include "application/playback/playback_controller.hpp"
 #include "support/mock_player.hpp"
+#include "support/test_paths.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -35,11 +36,17 @@ struct Fixture {
     Fixture(std::unique_ptr<MockPlayer> backend, bool empty,
             UnverifiedEndPolicy unverified_end_policy = UnverifiedEndPolicy::reject)
         : player(backend.get()),
-          controller(std::make_shared<const Playlist>(
-                         empty ? std::vector<Entry>{}
-                               : std::vector<Entry>{MediaItem{1, LocalFile{"/music/a.mp3"}, {}},
-                                                    MediaItem{2, LocalFile{"/music/b.mp3"}, {}}}),
-                     std::move(backend), {}, {}, {}, {}, {}, {}, {}, unverified_end_policy) {
+          controller(
+              std::make_shared<const Playlist>(
+                  empty
+                      ? std::vector<Entry>{}
+                      : std::vector<Entry>{MediaItem{1,
+                                                     LocalFile{test::absolute_path("music/a.mp3")},
+                                                     {}},
+                                           MediaItem{2,
+                                                     LocalFile{test::absolute_path("music/b.mp3")},
+                                                     {}}}),
+              std::move(backend), {}, {}, {}, {}, {}, {}, {}, unverified_end_policy) {
     }
 
     void drain() {
@@ -95,7 +102,8 @@ void start_and_natural_completion() {
     check(!f.player->request(), "Posting is not execution");
     f.drain();
     check(f.controller.snapshot().current == 1, "First occurrence selected");
-    check(std::get<LocalFile>(f.player->request()->location).path == "/music/a.mp3",
+    check(std::get<LocalFile>(f.player->request()->location).path ==
+              test::absolute_path("music/a.mp3"),
           "Correct file loaded");
     const auto first_token = f.player->request()->token;
     f.player->ready(10s, true);
@@ -337,8 +345,8 @@ void shuffle_policy_and_live_edits() {
     // Contract: shuffled edits preserve history; mode changes discard it while retaining
     // the active decoder. No test depends on a particular random permutation.
     Fixture f;
-    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
-    f.command(EditCommand{InsertMedia{3, LocalFile{"/music/d.mp3"}}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{test::absolute_path("music/c.mp3")}}});
+    f.command(EditCommand{InsertMedia{3, LocalFile{test::absolute_path("music/d.mp3")}}});
     f.command(SetPlaybackPolicy{PlaybackPolicy{true, false, std::nullopt}});
     f.start();
     const auto original = f.controller.snapshot();
@@ -349,7 +357,7 @@ void shuffle_policy_and_live_edits() {
     f.player->finish();
     f.drain();
     const auto before = f.controller.snapshot();
-    f.command(EditCommand{InsertMedia{0, LocalFile{"/music/e.mp3"}}});
+    f.command(EditCommand{InsertMedia{0, LocalFile{test::absolute_path("music/e.mp3")}}});
     auto after = f.controller.snapshot();
     check(after.order[0] == before.order[0] && after.order[1] == before.order[1],
           "Insertion retains committed prefix");
@@ -370,8 +378,8 @@ void sequential_selection_limit_and_mode_changes() {
     // Contract: a selected later item never changes sequential numbering; changing modes
     // preserves the decoder, position, and completion count. Manual skip recalculates timing.
     Fixture f;
-    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
-    f.command(EditCommand{InsertMedia{3, LocalFile{"/music/d.mp3"}}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{test::absolute_path("music/c.mp3")}}});
+    f.command(EditCommand{InsertMedia{3, LocalFile{test::absolute_path("music/d.mp3")}}});
     for (ItemId id = 1; id <= 4; ++id) {
         Metadata metadata;
         metadata.duration = Milliseconds{static_cast<long long>(id) * 10000};
@@ -443,8 +451,8 @@ void shuffled_limit_and_manual_navigation() {
     // Contract: a limit counts naturally completed attempts, not load/skip events;
     // a shuffled intro can complete after two distinct tracks without altering membership.
     Fixture f;
-    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
-    f.command(EditCommand{InsertMedia{3, LocalFile{"/music/d.mp3"}}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{test::absolute_path("music/c.mp3")}}});
+    f.command(EditCommand{InsertMedia{3, LocalFile{test::absolute_path("music/d.mp3")}}});
     f.command(SetPlaybackPolicy{PlaybackPolicy{true, false, 2}});
     f.start();
     const auto skipped = f.controller.snapshot().current;
@@ -479,9 +487,9 @@ void failure_exhaustion_with_loop_and_refresh() {
     f.drain();
     const auto second = *f.controller.snapshot().current;
     check(second != first, "Distinct candidate selected");
-    f.command(EditCommand{InsertDirectory{2, "/music/ambient"}});
-    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/new.mp3"}}});
-    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/newer.mp3"}}});
+    f.command(EditCommand{InsertDirectory{2, test::absolute_path("music/ambient")}});
+    f.command(EditCommand{RefreshDirectory{3, {test::absolute_path("music/ambient/new.mp3")}}});
+    f.command(EditCommand{RefreshDirectory{3, {test::absolute_path("music/ambient/newer.mp3")}}});
     f.player->ready(10s, true);
     f.player->fail("Second failed after readiness");
     f.drain();
@@ -527,7 +535,7 @@ void recovery_wraps_once_and_eof_resets_episode() {
 void live_limit_and_failure_accounting() {
     // Contract: lowering a limit does not interrupt playback; failed items do not consume it.
     Fixture f;
-    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{test::absolute_path("music/c.mp3")}}});
     f.start();
     f.player->fail("A failed");
     f.drain();
@@ -576,7 +584,7 @@ void manual_retry_and_removed_candidates() {
     // Contract: explicit retry resets only the failure episode during an active session;
     // deleting a candidate removes it from recovery and never reuses its identity.
     Fixture f;
-    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{test::absolute_path("music/c.mp3")}}});
     f.command(SetPlaybackPolicy{PlaybackPolicy{false, true, std::nullopt}});
     f.start();
     f.player->fail("A failed");
@@ -589,7 +597,7 @@ void manual_retry_and_removed_candidates() {
     f.drain();
     check(f.controller.snapshot().current == 2, "Retry resets candidate set");
     f.command(EditCommand{RemoveEntry{3}});
-    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/d.mp3"}}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{test::absolute_path("music/d.mp3")}}});
     f.player->fail("B failed");
     f.drain();
     check(f.controller.snapshot().session == SessionState::failed,
@@ -639,7 +647,7 @@ void edits_preserve_active_attempt() {
     Fixture f;
     f.start();
     const auto old = f.controller.snapshot();
-    f.command(EditCommand{InsertMedia{1, LocalFile{"/music/c.mp3"}}});
+    f.command(EditCommand{InsertMedia{1, LocalFile{test::absolute_path("music/c.mp3")}}});
     auto state = f.controller.snapshot();
     check(state.order == std::vector<ItemId>{1, 3, 2}, "Pending order reflects insertion");
     check(state.token == old.token, "Insertion preserves token");
@@ -662,7 +670,7 @@ void replacement_and_metadata() {
     Fixture f;
     f.start();
     const auto token = *f.controller.snapshot().token;
-    f.command(EditCommand{ConfigureMedia{1, LocalFile{"/music/new.mp3"}}});
+    f.command(EditCommand{ConfigureMedia{1, LocalFile{test::absolute_path("music/new.mp3")}}});
     check(f.controller.snapshot().playlist->at(0)->id == 3, "Replacement has fresh ID");
     f.player->discover_metadata(Metadata{"Old title"});
     f.drain();
@@ -684,9 +692,13 @@ void refresh_and_invalid_edits() {
     // Contract: refresh preserves retained IDs; invalid edits leave playback and snapshots intact.
     Fixture f;
     f.start();
-    f.command(EditCommand{InsertDirectory{2, "/music/ambient"}});
-    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/a.mp3", "/music/ambient/b.mp3"}}});
-    f.command(EditCommand{RefreshDirectory{3, {"/music/ambient/b.mp3", "/music/ambient/c.mp3"}}});
+    f.command(EditCommand{InsertDirectory{2, test::absolute_path("music/ambient")}});
+    f.command(EditCommand{RefreshDirectory{
+        3,
+        {test::absolute_path("music/ambient/a.mp3"), test::absolute_path("music/ambient/b.mp3")}}});
+    f.command(EditCommand{RefreshDirectory{
+        3,
+        {test::absolute_path("music/ambient/b.mp3"), test::absolute_path("music/ambient/c.mp3")}}});
     const auto before = f.controller.snapshot();
     check(before.order == std::vector<ItemId>{1, 2, 5, 6}, "Retained child ID preserved");
     f.command(EditCommand{RemoveEntry{5}});
@@ -701,16 +713,16 @@ void refresh_and_invalid_edits() {
     check(after.session == SessionState::stopped && !after.token,
           "Empty playlist stops and retires token");
     check(after.edit_error.empty(), "Successful edit clears diagnostic");
-    f.command(EditCommand{InsertMedia{0, LocalFile{"/music/other.mp3"}}});
+    f.command(EditCommand{InsertMedia{0, LocalFile{test::absolute_path("music/other.mp3")}}});
     check(f.controller.snapshot().playlist->at(0)->id == 7, "Removed IDs never reused");
 }
 
 void restored_allocator() {
     // Contract: the allocator resumes above the persisted high-water mark, including deleted IDs.
-    auto list =
-        std::make_shared<const Playlist>(std::vector<Entry>{DirectoryEntry{8, "/music", {}}});
+    auto list = std::make_shared<const Playlist>(
+        std::vector<Entry>{DirectoryEntry{8, test::absolute_path("music"), {}}});
     PlaybackController controller(list, std::make_unique<MockPlayer>(), {}, 42);
-    controller.post(EditCommand{InsertMedia{1, LocalFile{"/music/a.mp3"}}});
+    controller.post(EditCommand{InsertMedia{1, LocalFile{test::absolute_path("music/a.mp3")}}});
     while (controller.step()) {
     }
     check(controller.snapshot().playlist->at(0)->id == 43,
@@ -909,7 +921,8 @@ void visibility_reactivation_matrix() {
              {ReactivationBehavior::first_item, ReactivationBehavior::current_item,
               ReactivationBehavior::next_item, ReactivationBehavior::resume_item}) {
             Fixture f;
-            f.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/c.mp3"}}});
+            f.command(EditCommand{
+                InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/c.mp3")}}});
             f.command(SetLifecyclePolicy{{visibility, reactivation}});
             f.command(SetSourceActive{true});
             check(f.controller.snapshot().current == 1, "Initial start never skips first item");
@@ -1109,8 +1122,10 @@ void inactive_reactivation_and_missing_checkpoint() {
             empty.command(SetSourceActive{true});
             check(!empty.controller.snapshot().token, "Empty reactivation is safe");
             empty.command(SetSourceActive{false});
-            empty.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}});
-            empty.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/b.mp3"}}});
+            empty.command(EditCommand{
+                InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/a.mp3")}}});
+            empty.command(EditCommand{
+                InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/b.mp3")}}});
             empty.command(SetSourceActive{true});
             check(empty.controller.snapshot().token && empty.controller.snapshot().current == 1,
                   "A missing checkpoint falls back to fresh traversal, not the second item");
@@ -1161,7 +1176,8 @@ void reactivation_next_traversal() {
     // Contract: Next uses committed shuffle history and ordinary loop/exhaustion
     // rules. A visibility skip is never EOF, including when it exhausts traversal.
     Fixture f;
-    f.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/c.mp3"}}});
+    f.command(
+        EditCommand{InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/c.mp3")}}});
     f.command(SetPlaybackPolicy{{true, false, 1}});
     f.command(SetLifecyclePolicy{
         {VisibilityBehavior::pause_and_reactivate, ReactivationBehavior::next_item}});
@@ -1237,7 +1253,8 @@ void initial_and_terminal_activation() {
     // determined by the policy on a new rising edge, never by natural EOF itself.
     Fixture empty(true);
     empty.command(SetSourceActive{true});
-    empty.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/a.mp3"}}});
+    empty.command(
+        EditCommand{InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/a.mp3")}}});
     check(!empty.controller.snapshot().token, "Editing an empty active source does not autoplay");
     empty.command(SetSourceActive{false});
     empty.command(SetSourceActive{true});
@@ -1332,7 +1349,8 @@ void explicit_shuffle_jump() {
     // active session completion budget; Previous still follows established history.
     Fixture f;
     for (ItemId id = 3; id <= 7; ++id)
-        f.command(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/extra.mp3"}}});
+        f.command(EditCommand{
+            InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/extra.mp3")}}});
     f.command(SetPlaybackPolicy{{true, false, 5}});
     f.start();
     f.player->finish();
@@ -1360,7 +1378,7 @@ void timing_shuffle_and_history() {
     // Contract: use actual traversal, not configured order; moving backwards
     // includes surviving historical successors, but never removed identities.
     Fixture f;
-    f.command(EditCommand{InsertMedia{2, LocalFile{"/music/c.mp3"}}});
+    f.command(EditCommand{InsertMedia{2, LocalFile{test::absolute_path("music/c.mp3")}}});
     const auto duration = [](ItemId id) {
         return Milliseconds{static_cast<long long>(id) * 11000};
     };
@@ -1428,8 +1446,10 @@ void timing_removed_metadata_and_waiting() {
 void queued_ui_commands() {
     // Contract: append resolves at execution; guarded seeks cannot affect a new attempt.
     Fixture f;
-    f.controller.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/c.mp3"}}});
-    f.controller.post(EditCommand{InsertMedia{std::nullopt, LocalFile{"/music/d.mp3"}}});
+    f.controller.post(
+        EditCommand{InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/c.mp3")}}});
+    f.controller.post(
+        EditCommand{InsertMedia{std::nullopt, LocalFile{test::absolute_path("music/d.mp3")}}});
     f.drain();
     auto state = f.controller.snapshot();
     check(state.playlist->at(2)->id == 3 && state.playlist->at(3)->id == 4,
