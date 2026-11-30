@@ -9,6 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Build options and toolchain settings
 # ------------------------------------
+option(MPLFLOW_FETCH_DEPENDENCIES "Acquire pinned Windows build dependencies" OFF)
 option(BUILD_PREVIEW "Build standalone Qt preview" ON)
 option(BUILD_METADATA_PROVIDER "Build FFmpeg metadata adapter" ON)
 option(BUILD_JSON_CODEC "Build JSON configuration codec" ON)
@@ -35,6 +36,10 @@ endif()
 
 find_package(Threads REQUIRED)
 include(CTest)
+
+if(MPLFLOW_FETCH_DEPENDENCIES)
+  include(cmake/WindowsDependencies.cmake)
+endif()
 
 # Portable domain and application libraries
 # -----------------------------------------
@@ -66,14 +71,22 @@ add_library(playlist-filesystem STATIC src/adapters/filesystem/directory_resolve
 target_include_directories(playlist-filesystem PUBLIC src)
 
 if(BUILD_METADATA_PROVIDER)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavutil)
+  if(WIN32)
+    include(cmake/WindowsFFmpeg.cmake)
+    set(_ffmpeg_target mplflow-ffmpeg-sdk)
+  else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavutil)
+    set(_ffmpeg_target PkgConfig::FFMPEG)
+  endif()
   add_library(playlist-ffmpeg STATIC src/adapters/ffmpeg/metadata_provider.cpp)
-  target_link_libraries(playlist-ffmpeg PUBLIC playlist-core PRIVATE PkgConfig::FFMPEG)
+  target_link_libraries(playlist-ffmpeg PUBLIC playlist-core PRIVATE ${_ffmpeg_target})
 endif()
 
 if(BUILD_JSON_CODEC)
-  find_package(Boost 1.75 REQUIRED CONFIG)
+  if(NOT TARGET Boost::headers)
+    find_package(Boost 1.75 REQUIRED CONFIG)
+  endif()
   add_library(playlist-json-codec STATIC
     src/adapters/persistence/json_codec.cpp
     src/adapters/persistence/boost_json.cpp)
@@ -85,7 +98,8 @@ if(BUILD_JSON_CODEC)
       PROPERTIES COMPILE_OPTIONS "-fno-lto")
   endif()
   target_link_libraries(playlist-json-codec PUBLIC playlist-persistence PRIVATE Boost::headers)
-  target_compile_definitions(playlist-json-codec PRIVATE BOOST_JSON_NO_LIB)
+  # Both libraries can request MSVC autolinking, even in a header-only build.
+  target_compile_definitions(playlist-json-codec PRIVATE BOOST_JSON_NO_LIB BOOST_CONTAINER_NO_LIB)
 endif()
 
 add_library(playlist-discovery-worker STATIC

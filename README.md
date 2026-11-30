@@ -52,7 +52,7 @@ for setup, snapshot fields, notifications and native transport controls.
 
 ## Installation
 
-Build and install with CMake or the Arch Linux package recipe using [BUILDING.md](BUILDING.md). Linux is the tested host platform. The [AUR package](https://aur.archlinux.org/packages/obs-mplflow) is published. Windows core portability work is underway; Windows OBS playback is not yet supported. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
+Build and install with CMake or the Arch Linux package recipe using [BUILDING.md](BUILDING.md). Linux is the tested host platform. The [AUR package](https://aur.archlinux.org/packages/obs-mplflow) is published. Windows core contracts pass in CI; optional Windows dependency acquisition is under verification. Windows OBS playback is not yet supported. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
 
 ## Known limitations
 

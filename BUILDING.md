@@ -135,15 +135,110 @@ runs these same commands on pushes and pull requests.
 Synthetic test paths use `tests/support/test_paths.hpp`; real filesystem tests
 use temporary directories. The Windows-specific persistence cases check UNC
 and drive-relative semantics without accessing a network share. MSVC builds
-use `/utf-8` for source and execution character sets. A passing core CI run
-does not establish Windows OBS plugin compatibility. Full SDK acquisition,
-JSON/Qt/FFmpeg Windows verification and Windows installation are subsequent
-increments. Existing explicit CMake options and Linux package builds are unchanged.
+use `/utf-8` for source and execution character sets. The Windows `C:/`
+root in the test helper is a lexical fixture, not a reference to an installed
+drive; tests performing I/O use real temporary directories. The initial core
+CI run passed on Linux and MSVC (see the development handoff). A passing core
+CI run does not establish Windows OBS plugin compatibility. Existing explicit
+CMake options and Linux package builds are unchanged.
 
 The root `CMakeLists.txt` declares options, portable libraries, adapters and
 composition roots in dependency order. `cmake/Testing.cmake` registers the
 contracts after production targets exist; `cmake/InstallObsModule.cmake`
 contains installation layout selection.
+
+## Windows dependency acquisition (development only)
+
+The `windows-dependencies` preset builds the standalone Qt preview, JSON codec,
+FFmpeg metadata adapter and the portable contracts, including the production
+OBS adapter compiled against the test double. It intentionally does **not**
+build a loadable OBS module yet. This isolates the dependency and MSVC adapter
+checks from libobs SDK preparation and actual Windows host testing.
+
+Use a native Windows x64 environment with Visual Studio 2022 (MSVC v143,
+Desktop development with C++ workload and Windows SDK) and CMake 3.28 or newer:
+
+```powershell
+cmake --preset windows-dependencies
+cmake --build --preset windows-dependencies --parallel
+ctest --preset windows-dependencies
+```
+
+The first configure downloads only the dependency families needed by the
+selected targets. Subsequent configurations reuse their cached archives and
+extractions. The preset uses Release, not Debug, to match the supplied SDKs.
+No separate Boost build, pkg-config or manually installed Qt is necessary.
+The GitHub Actions `Windows dependency contracts` workflow runs the same
+commands, caching the original archives and re-verifying their hashes locally.
+The existing core workflow remains independent.
+
+`MPLFLOW_FETCH_DEPENDENCIES` is OFF by default and is supported only on native
+Windows/MSVC x64 with the Visual Studio generator. The Linux/AUR path continues
+to use system packages and never performs these downloads. The pinned Windows
+bundles are selected to match [OBS 33.0.3's dependency manifest](https://github.com/obsproject/obs-studio/blob/33.0.3/CMakePresets.json).
+This is a build reference, not a new minimum OBS version for Linux.
+
+| Dependency | Pinned source | Purpose |
+| --- | --- | --- |
+| Qt 6 | [obs-deps 2026-10-23](https://github.com/obsproject/obs-deps/releases/tag/2026-10-23), x64 Qt archive | Widgets, Qt Test |
+| FFmpeg and supporting libraries | Same obs-deps release, x64 general archive | Metadata adapter; compatible Qt/OBS SDK dependencies |
+| Boost headers | [Boost 1.89.0](https://archives.boost.io/release/1.89.0/source/) | Existing compiled-header JSON implementation |
+| libobs / frontend API | Locally supplied SDK only for now | Real module build in the next increment |
+
+URLs and SHA-256 pins live in `cmake/WindowsDependencies.cmake`. The helper
+in `cmake/DependencyArchive.cmake` verifies archive bytes (including cached
+files), checks expected extraction paths and publishes an extraction only on
+success. It is not a full integrity scan of every extracted file; delete a
+modified extraction to restore it from the verified archive. Downloads and
+SDK caches are build artifacts and must not be committed or installed with
+MPLFlow. CTest sets SDK DLL and Qt plugin search paths in the test processes,
+not the system environment.
+
+### Local dependency overrides
+
+If you already have compatible x64 SDKs, use explicit paths to their extracted
+roots. Supply only the roots you wish to override; other enabled dependency
+families are acquired automatically. Ensure Qt and the general SDK match the
+intended OBS runtime. Use a fresh build directory when changing Qt SDKs to
+avoid CMake retaining component package locations from a previous SDK.
+
+| CMake cache option | Meaning |
+| --- | --- |
+| `MPLFLOW_DEPENDENCY_CACHE` | Archive/extraction cache (default: `build/windows-dependencies/deps` in the preset) |
+| `MPLFLOW_WINDOWS_QT_ROOT` | Root containing `lib/cmake/Qt6/Qt6Config.cmake` |
+| `MPLFLOW_FFMPEG_ROOT` | General obs-deps SDK root containing `include/libavformat` and `lib` |
+| `MPLFLOW_WINDOWS_BOOST_ROOT` | Root containing `boost/json/src.hpp` |
+
+For example:
+
+```powershell
+cmake --preset windows-dependencies -DMPLFLOW_DEPENDENCY_CACHE=D:/mplflow-deps
+```
+
+Without automatic acquisition, supply the existing CMake package search paths
+and, on Windows, `MPLFLOW_FFMPEG_ROOT` for the metadata SDK. Windows FFmpeg
+headers and import libraries are discovered together by
+`cmake/WindowsFFmpeg.cmake`; Linux still uses pkg-config.
+
+### Optional standalone preview
+
+After the default preset build, the preview can be started from a PowerShell
+session with the fetched SDK DLLs and Qt platform plugin available. With the
+default cache location and no overrides:
+
+```powershell
+$deps = (Resolve-Path build/windows-dependencies/deps).Path
+$qt = Join-Path $deps 'windows-deps-qt6-2026-10-23-x64/extracted'
+$general = Join-Path $deps 'windows-deps-2026-10-23-x64/extracted'
+$env:PATH = "$qt/bin;$general/bin;$env:PATH"
+$env:QT_PLUGIN_PATH = "$qt/plugins"
+& ./build/windows-dependencies/Release/mplflow-preview.exe
+```
+
+The preview remains a silent simulated player. It is not the Windows OBS
+plugin. Automatic preparation of libobs and the frontend API, actual DLL
+linking, Windows installation layout and VM playback verification remain
+separate development steps.
 
 ## Remote playback smoke test
 

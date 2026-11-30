@@ -6,6 +6,7 @@
       "hidden": true,
       "cacheVariables": {
         "BUILD_TESTING": "ON",
+        "MPLFLOW_FETCH_DEPENDENCIES": "OFF",
         "BUILD_PREVIEW": "OFF",
         "BUILD_METADATA_PROVIDER": "OFF",
         "BUILD_JSON_CODEC": "OFF",
@@ -31,6 +32,19 @@
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/windows-core"
+    },
+    {
+      "name": "windows-dependencies",
+      "inherits": "windows-core",
+      "displayName": "Windows x64 standalone and adapter contracts (download SDKs)",
+      "binaryDir": "${sourceDir}/build/windows-dependencies",
+      "cacheVariables": {
+        "MPLFLOW_FETCH_DEPENDENCIES": "ON",
+        "BUILD_PREVIEW": "ON",
+        "BUILD_METADATA_PROVIDER": "ON",
+        "BUILD_JSON_CODEC": "ON",
+        "OBS_ACCEPT_UNVERIFIED_ENDS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -41,6 +55,11 @@
     {
       "name": "windows-core",
       "configurePreset": "windows-core",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-dependencies",
+      "configurePreset": "windows-dependencies",
       "configuration": "Release"
     }
   ],
@@ -53,6 +72,12 @@
     {
       "name": "windows-core",
       "configurePreset": "windows-core",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-dependencies",
+      "configurePreset": "windows-dependencies",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
     }

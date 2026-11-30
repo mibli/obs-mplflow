@@ -133,6 +133,15 @@ if(BUILD_JSON_CODEC)
   set_tests_properties(obs-source-contract-tests PROPERTIES TIMEOUT 20)
 endif()
 
+# Build infrastructure contracts
+# ------------------------------
+
+add_test(NAME dependency-archive-contract-tests
+  COMMAND ${CMAKE_COMMAND}
+    "-DPROJECT_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/dependency-archive-contract"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/dependencies/contract.cmake")
+
 # Linux packaging and optional Lua contracts
 # ------------------------------------------
 
@@ -160,4 +169,19 @@ if(MPLFLOW_LUA)
   add_test(NAME scripting-overlay-contract-tests
     COMMAND "${MPLFLOW_LUA}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/overlay.lua"
       "${CMAKE_CURRENT_SOURCE_DIR}/examples/mplflow-overlay.lua")
+endif()
+
+# Runtime lookup for Windows SDK-backed tests. Never change the system PATH.
+if(MPLFLOW_FETCH_DEPENDENCIES)
+  get_property(_tests DIRECTORY PROPERTY TESTS)
+  foreach(_test IN LISTS _tests)
+    foreach(_path IN LISTS MPLFLOW_TEST_RUNTIME_PATHS)
+      set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${_path}")
+    endforeach()
+  endforeach()
+  if(TEST qt-playlist-model-tests)
+    set_property(TEST qt-playlist-model-tests APPEND PROPERTY ENVIRONMENT
+      "QT_PLUGIN_PATH=${MPLFLOW_TEST_QT_PLUGINS}")
+  endif()
 endif()
