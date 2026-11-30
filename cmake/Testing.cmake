@@ -105,7 +105,16 @@ if(BUILD_PREVIEW OR BUILD_OBS_QT_EDITOR)
     message(STATUS "Qt contracts enabled; additional QAbstractItemModelTester checks disabled")
   endif()
   add_test(NAME qt-playlist-model-tests COMMAND qt-playlist-model-tests)
-  set_tests_properties(qt-playlist-model-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  # OBS's Windows Qt SDK ships minimal, but not offscreen. Both backends
+  # support our widget contracts without requiring a desktop session.
+  if(WIN32)
+    set(_qt_test_platform minimal)
+  else()
+    set(_qt_test_platform offscreen)
+  endif()
+  set_tests_properties(qt-playlist-model-tests PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=${_qt_test_platform}")
+  unset(_qt_test_platform)
 endif()
 
 # OBS adapter contracts (test double, not the SDK)

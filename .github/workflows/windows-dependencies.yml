@@ -31,4 +31,4 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-dependencies --parallel 2
       - name: Test
-        run: ctest --preset windows-dependencies --timeout 120 --no-tests=error
+        run: ctest --preset windows-dependencies --verbose --timeout 120 --no-tests=error

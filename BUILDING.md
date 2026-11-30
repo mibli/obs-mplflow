@@ -172,6 +172,14 @@ The GitHub Actions `Windows dependency contracts` workflow runs the same
 commands, caching the original archives and re-verifying their hashes locally.
 The existing core workflow remains independent.
 
+Windows Qt contracts use the `minimal` QPA platform plugin, which is present
+in the OBS Qt SDK. Other platforms retain `offscreen`. For diagnosing a
+Windows test startup failure, run:
+
+```powershell
+ctest --preset windows-dependencies -R qt-playlist-model-tests -V
+```
+
 The official OBS Qt archive does not ship Qt Test. The `windows-dependencies`
 preset sets `MPLFLOW_QT_MODEL_TESTER=OFF`, disabling only the optional
 `QAbstractItemModelTester` invariant checker. All project-specific model and
