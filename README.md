@@ -69,6 +69,21 @@ If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old modul
 
 - Optional localization.
 
-## Development and credits
+## Development, AI disclosure and licensing
 
-See [design](docs/DESIGN.md), [contracts](docs/CONTRACTS.md) and [OBS backend](docs/OBS_BACKEND.md). Inspired by [Media Playlist Source for OBS Studio](https://github.com/CodeYan01/media-playlist-source) by CodeYan01; MPLFlow is an independent implementation written from scratch. Licensed under GPL-3.0-or-later; see [LICENSE](LICENSE).
+MPLFlow is developed with substantial assistance from ChatGPT (OpenAI), including
+code generation and revision, tests, build configuration and documentation.
+The maintainer directs the architecture and requirements, reviews changes,
+performs real-host validation and approves releases. AI assistance is not a
+substitute for human review or responsibility. See [development transparency](docs/DEVELOPMENT_TRANSPARENCY.md)
+for the scope of assistance, review practices and reporting concerns.
+
+MPLFlow is an independent third-party plugin, not affiliated with or endorsed
+by the OBS Project. Inspired by [Media Playlist Source for OBS Studio](https://github.com/CodeYan01/media-playlist-source)
+by CodeYan01; no intentional copying of its implementation is known to the maintainer. See
+[design](docs/DESIGN.md), [contracts](docs/CONTRACTS.md) and [OBS backend](docs/OBS_BACKEND.md).
+
+MPLFlow is distributed under GPL-3.0-or-later; see [LICENSE](LICENSE) and
+[third-party licensing and source references](docs/THIRD_PARTY.md). Source for
+released binaries is available from the matching tag in [GitHub Releases](https://github.com/mibli/obs-mplflow/releases).
+Report defects, attribution or licensing concerns via [GitHub Issues](https://github.com/mibli/obs-mplflow/issues).

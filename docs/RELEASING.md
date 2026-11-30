@@ -3,7 +3,8 @@
 
 # Release preparation
 
-v0.1.0 is published for Linux. v0.2.0 adds Windows x64 support. Arch/Manjaro
+v0.1.0 is published for Linux. v0.2.0 adds Windows x64 support.
+v0.2.1 documents AI-assisted development and licensing references. Arch/Manjaro
 and Windows OBS 33 are host-tested (maintainer-reported increment 5 QA).
 macOS and Flatpak installation are not claimed. A release is not an ABI guarantee across arbitrary system OBS, Qt or FFmpeg versions.
 Keep the [README](../README.md) focused on installation, the use case and known
@@ -28,11 +29,15 @@ prototypes is promised.
   scripting API v1 are preserved. Inspect SPDX identifiers, fixture provenance
   and the full GPL license. Keep development artifacts and internal handoff
   files out of the public patch and installed package.
-- Commit the reviewed source and tag a new version (`v0.2.0` for Windows
-  support). Do not move an existing published tag. Use the actual tag version
-  in the [AUR recipe generator](../packaging/aur/README.md), verify the remote
-  checksum and inspect the resulting recipe diff. Publish the release and AUR
-  metadata only after the maintainer's approval and final checks.
+- Review [development transparency](DEVELOPMENT_TRANSPARENCY.md) and
+  [third-party licensing](THIRD_PARTY.md), including exact dependency source
+  availability and applicable notices for the distribution.
+- Commit the reviewed source and tag a new version (`v0.2.1` for the
+  transparency update). Do not move an existing published tag. When an AUR
+  update is planned, use the actual tag version in the
+  [AUR recipe generator](../packaging/aur/README.md), verify the remote
+  checksum and inspect the resulting recipe diff. Publish only after the
+  maintainer's approval and final checks.
 
 ## Known limitations to retain in release notes
 
@@ -46,7 +51,14 @@ prototypes is promised.
   exposing credentials through public overlays or shared configurations.
 - Localization and additional metadata formats remain optional future work.
 
-## v0.2.0 publication
+## v0.2.1 publication
+
+Use the existing tag-only draft workflow. Review the patch, run CI, tag the
+reviewed commit `v0.2.1`, verify the draft assets and smoke-test the exact ZIP
+before publication. Confirm that the release links to the matching source tag.
+Do not move historical tags. The v0.2.0 procedure below is retained for context.
+
+## v0.2.0 publication (historical)
 
 1. Apply the release patch and review the diff. Keep internal handoff files out
    of the public commit. Run the release checklist and push the reviewed branch.

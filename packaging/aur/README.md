@@ -5,8 +5,8 @@
 
 The release recipe targets the public [MPLFlow repository](https://github.com/mibli/obs-mplflow).
 The AUR package was published for v0.1.0; v0.2.0 adds Windows support without
-changing the Linux recipe template. Generate the recipe for the new tag rather
-than rewriting any existing tag.
+changing the Linux recipe template. v0.2.1 is a transparency/documentation
+update.
 
 ## Generate a recipe after tagging
 
