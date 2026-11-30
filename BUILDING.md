@@ -76,8 +76,8 @@ This configure command assumes the plugin options were enabled already. Use a
 separate build directory when maintaining both installation profiles, or clear
 the two destination overrides before switching back to a system-wide build.
 This layout is also a legacy fallback for OBS 33; for a different host layout,
-use the matching explicit destinations. Flatpak and Windows installation are
-not implemented by these system install rules. A pre-MPLFlow prototype (v30 or
+use the matching explicit destinations. Flatpak installation is not implemented by these system install rules.
+For Windows, see the OBS 33 package instructions below. A pre-MPLFlow prototype (v30 or
 earlier) has a different source identity: remove the old module and recreate
 its sources in a backed-up scene collection.
 
@@ -131,8 +131,8 @@ ctest --preset windows-core
 Both presets disable Qt, FFmpeg, Boost.JSON and the real OBS targets. They
 still build the production playback adapter against the test-only OBS double.
 Windows uses the Release configuration of a multi-config generator; Linux
-uses a single-config Release Ninja build. Linux-only installation and AUR
-contracts are not registered on Windows. The GitHub Actions core workflow
+uses a single-config Release Ninja build. Installation contracts run on both
+platforms; AUR release preparation remains Linux-only. The GitHub Actions core workflow
 runs these same commands on pushes and pull requests.
 
 Synthetic test paths use `tests/support/test_paths.hpp`; real filesystem tests
@@ -289,12 +289,82 @@ intended OBS runtime. `MPLFLOW_OBS_SDK_JOBS` controls nested build parallelism
 (default 2). The preset is Release-only to match the supplied binaries. For
 non-preset builds, use a separate build directory and compatible generator.
 
-The expected output is `build/windows-obs/Release/obs-mplflow.dll`. The new
-Windows OBS workflow uses the same commands and uploads this raw development
-module after successful tests. It is not a distributable installer or complete
-plugin package. It does not contain any OBS or Qt runtime DLLs. Windows install
-layout, ZIP packaging and real OBS VM QA remain subsequent steps. A successful
-compile and deterministic test suite do not establish host compatibility.
+The expected output is `build/windows-obs/Release/obs-mplflow.dll`.
+The maintainer reports successful VS2026 CI and local builds. Real OBS host
+QA is still pending.
+
+### Windows OBS 33 installation and ZIP
+
+Stage the Release plugin into a clean directory (use a new directory or remove
+only a previous disposable staging tree):
+
+```powershell
+cmake --install build/windows-obs --config Release --prefix "$PWD/build/windows-obs/package"
+```
+
+The `windows-obs` preset defaults its install prefix to this same staging
+directory, so `cmake --build --preset windows-obs --target INSTALL` also
+stages the plugin without modifying OBS. The install prefix is the
+**plugins root**, not the individual plugin folder.
+The resulting tree is:
+
+```text
+package/
+  obs-mplflow/
+    obs-mplflow.dll
+    LICENSE
+    data/
+      README.md
+```
+
+The Windows OBS CI workflow stages and verifies exactly these files after
+successful tests, then uploads the directory as the downloadable GitHub Actions
+ZIP `obs-mplflow-windows-obs33-x64-development`. There is no nested ZIP or installer.
+For a local ZIP, run:
+
+```powershell
+Compress-Archive -Path build/windows-obs/package/obs-mplflow -DestinationPath build/windows-obs/obs-mplflow-windows-obs33-x64.zip -Force
+```
+
+Close OBS before installing. Extract the ZIP into
+`%ProgramData%/obs-studio/plugins` (or copy the staged `obs-mplflow` directory
+there). For portable OBS 33, use `plugins` inside the portable OBS root instead.
+Remove any old manually installed MPLFlow DLL/data copies from legacy locations;
+do not remove scene collections or user settings. To install directly with CMake,
+use the desired plugins root as the prefix, with elevated privileges only if
+required:
+
+```powershell
+cmake --install build/windows-obs --config Release --prefix "$env:ProgramData/obs-studio/plugins"
+```
+
+See the [OBS 33 developer layout](https://obsproject.com/kb/legacy-plugin-developer-info).
+`MPLFLOW_OBS_LAYOUT` remains Linux-only; Windows uses the OBS 33 layout.
+`MPLFLOW_OBS_MODULE_DIR` and `MPLFLOW_OBS_DATA_DIR` can override the relative
+module/data destinations; the Windows license remains in `obs-mplflow`.
+Only the plugin DLL, resources and license are installed; OBS, Qt, FFmpeg,
+MSVC runtime, SDK files and developer tools are not bundled. Use compatible OBS
+33 x64 (33.0.3 is the pinned SDK reference). No OBS 32 ABI compatibility is claimed.
+Uninstall by closing OBS and deleting only the installed `obs-mplflow` directory.
+
+### Windows host QA (pending)
+
+Use a clean Windows x64 VM or machine with official OBS 33.0.3 and no developer
+SDK PATH entries. Install from the CI ZIP, not the build directory. Check:
+
+- OBS starts, loads `obs-mplflow` without missing DLL errors and does not flag
+  the modern installation as legacy. Inspect the OBS log; if loading fails,
+  capture the log and `dumpbin /DEPENDENTS obs-mplflow.dll` on a developer machine.
+- Add MPLFlow Media Playlist, open the Tools playlist manager and exercise local
+  audio/video, Unicode paths, directory discovery and metadata.
+- Exercise play/pause/stop/next, shuffle, completion limits and scene switching;
+  verify independent sources and save/restore across OBS restart.
+- Exercise direct HTTP/HTTPS media and the example Lua overlay separately (the
+  example remains repository-only). Check source deletion and clean shutdown.
+- Remove the plugin directory with OBS closed and verify it no longer loads.
+
+A successful compile, deterministic tests and staged manifest do not establish
+host compatibility. Do not publish a Windows release until the host checks pass.
 
 
 ## Remote playback smoke test

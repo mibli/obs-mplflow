@@ -4,7 +4,8 @@
 # Release preparation
 
 The first public release candidate targets native Linux OBS. Arch/Manjaro is
-host-tested; Windows, macOS and Flatpak installation are not claimed. A release
+host-tested; Windows OBS 33 development packaging is implemented but host QA
+remains pending. macOS and Flatpak installation are not claimed. A release
 is not an ABI guarantee across arbitrary system OBS, Qt or FFmpeg versions.
 Keep the [README](../README.md) focused on installation, the use case and known
 limitations, and the [contracts](CONTRACTS.md) and [scripting API](SCRIPTING.md)

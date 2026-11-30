@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache dependency archives
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             build/windows-obs/deps/*/*.zip
@@ -32,15 +32,21 @@ jobs:
         run: cmake --build --preset windows-obs --parallel 2
       - name: Test
         run: ctest --preset windows-obs --verbose --timeout 120 --no-tests=error
-      - name: Verify module output
+      - name: Stage and verify plugin
         shell: pwsh
         run: |
-          if (!(Test-Path build/windows-obs/Release/obs-mplflow.dll)) {
-            throw 'MPLFlow module was not built'
-          }
-      - name: Upload raw development module
-        uses: actions/upload-artifact@v4
+          $stage = Join-Path $PWD 'build/windows-obs/package'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          cmake --install build/windows-obs --config Release --prefix "$stage"
+          if ($LASTEXITCODE -ne 0) { throw 'MPLFlow installation failed' }
+          $expected = @('obs-mplflow/obs-mplflow.dll', 'obs-mplflow/data/README.md', 'obs-mplflow/LICENSE')
+          $actual = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | ForEach-Object {
+            [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
+          })
+          if (Compare-Object $expected $actual) { throw "Unexpected package contents: $actual" }
+      - name: Upload staged plugin ZIP
+        uses: actions/upload-artifact@v6
         with:
-          name: obs-mplflow-windows-x64-development
-          path: build/windows-obs/Release/obs-mplflow.dll
+          name: obs-mplflow-windows-obs33-x64-development
+          path: build/windows-obs/package/
           if-no-files-found: error

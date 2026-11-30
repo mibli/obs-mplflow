@@ -56,7 +56,8 @@
         "BUILD_PREVIEW": "OFF",
         "BUILD_OBS_PLUGIN": "ON",
         "BUILD_OBS_QT_EDITOR": "ON",
-        "CMAKE_CONFIGURATION_TYPES": "Release"
+        "CMAKE_CONFIGURATION_TYPES": "Release",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/windows-obs/package"
       }
     }
   ],

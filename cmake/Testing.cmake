@@ -159,18 +159,22 @@ add_test(NAME dependency-archive-contract-tests
     "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/dependency-archive-contract"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/dependencies/contract.cmake")
 
-# Linux packaging and optional Lua contracts
+# Installation, Linux packaging and optional Lua contracts
 # ------------------------------------------
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
   add_test(NAME installation-contract-tests
     COMMAND ${CMAKE_COMMAND}
       "-DPROJECT_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
       "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/installation-contract"
       "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
       "-DTEST_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DTEST_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+      "-DTEST_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installation/contract.cmake")
+endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # The release-generator test uses local curl/makepkg doubles and real hashing.
   find_program(MPLFLOW_BASH bash)
   if(MPLFLOW_BASH)
