@@ -258,7 +258,7 @@ $env:QT_PLUGIN_PATH = "$qt/plugins"
 The preview remains a silent simulated player. It is not the Windows OBS
 plugin. The full plugin has its own preset below.
 
-## Windows OBS module (development only)
+## Windows OBS module
 
 OBS 33's official Windows toolchain is Visual Studio 2026 with Windows SDK
 10.0.26100.0. Install the Desktop development with C++ workload (including
@@ -290,8 +290,8 @@ intended OBS runtime. `MPLFLOW_OBS_SDK_JOBS` controls nested build parallelism
 non-preset builds, use a separate build directory and compatible generator.
 
 The expected output is `build/windows-obs/Release/obs-mplflow.dll`.
-The maintainer reports successful VS2026 CI and local builds. Real OBS host
-QA is still pending.
+The maintainer reports successful VS2026 CI and local builds, both installation
+methods and all nine Windows host QA checks for increment 5.
 
 ### Windows OBS 33 installation and ZIP
 
@@ -319,7 +319,9 @@ package/
 
 The Windows OBS CI workflow stages and verifies exactly these files after
 successful tests, then uploads the directory as the downloadable GitHub Actions
-ZIP `obs-mplflow-windows-obs33-x64-development`. There is no nested ZIP or installer.
+ZIP `obs-mplflow-windows-obs33-x64-development`. On version tags the release job
+creates a single versioned ZIP from that same staged artifact and attaches it
+to a draft GitHub Release. There is no nested ZIP or installer.
 For a local ZIP, run:
 
 ```powershell
@@ -347,7 +349,7 @@ MSVC runtime, SDK files and developer tools are not bundled. Use compatible OBS
 33 x64 (33.0.3 is the pinned SDK reference). No OBS 32 ABI compatibility is claimed.
 Uninstall by closing OBS and deleting only the installed `obs-mplflow` directory.
 
-### Windows host QA (pending)
+### Windows host QA (passed for increment 5; repeat for releases)
 
 Use a clean Windows x64 VM or machine with official OBS 33.0.3 and no developer
 SDK PATH entries. Install from the CI ZIP, not the build directory. Check:

@@ -4,17 +4,17 @@
 # Arch Linux packaging
 
 The release recipe targets the public [MPLFlow repository](https://github.com/mibli/obs-mplflow).
-The first tag is `v0.0.33`; its local-source package passed live host QA. The
-lean installation manifest is a subsequent source change: publish it under a
-new tag, rather than rewriting the existing tag.
+The AUR package was published for v0.1.0; v0.2.0 adds Windows support without
+changing the Linux recipe template. Generate the recipe for the new tag rather
+than rewriting any existing tag.
 
 ## Generate a recipe after tagging
 
 On Arch, install `base-devel` and `curl`, then run as a normal user:
 
 ```sh
-# Example after publishing v0.1.0 (use the actual release version).
-./packaging/aur/prepare-release.sh 0.1.0 ../obs-mplflow-aur
+# Example after pushing v0.2.0 (use the actual release version).
+./packaging/aur/prepare-release.sh 0.2.0 ../obs-mplflow-aur
 cd ../obs-mplflow-aur
 makepkg --verifysource
 makepkg -si

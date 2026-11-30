@@ -50,3 +50,48 @@ jobs:
           name: obs-mplflow-windows-obs33-x64-development
           path: build/windows-obs/package/
           if-no-files-found: error
+
+  release-draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: windows-obs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: obs-mplflow-windows-obs33-x64-development
+          path: release-stage
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fxq "project(obs-mplflow VERSION ${tag#v} LANGUAGES CXX)" CMakeLists.txt
+          test -s "docs/RELEASE_NOTES_${tag}.md"
+          expected=$(printf '%s\n' obs-mplflow/LICENSE obs-mplflow/data/README.md obs-mplflow/obs-mplflow.dll | LC_ALL=C sort)
+          actual=$(cd release-stage && find . -type f -printf '%P\n' | LC_ALL=C sort)
+          [[ "$actual" == "$expected" ]]
+          mkdir -p release-assets
+          name="obs-mplflow-${tag}-windows-obs33-x64.zip"
+          (cd release-stage && zip -q -r "../release-assets/$name" obs-mplflow)
+          (cd release-assets && sha256sum "$name" > "$name.sha256")
+          unzip -t "release-assets/$name"
+      - name: Create draft release for maintainer review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; review it manually." >&2
+            exit 1
+          fi
+          gh release create "$tag" release-assets/* --verify-tag --draft \
+            --title "MPLFlow $tag" --notes-file "docs/RELEASE_NOTES_${tag}.md"

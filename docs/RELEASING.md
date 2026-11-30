@@ -3,10 +3,9 @@
 
 # Release preparation
 
-The first public release candidate targets native Linux OBS. Arch/Manjaro is
-host-tested; Windows OBS 33 development packaging is implemented but host QA
-remains pending. macOS and Flatpak installation are not claimed. A release
-is not an ABI guarantee across arbitrary system OBS, Qt or FFmpeg versions.
+v0.1.0 is published for Linux. v0.2.0 adds Windows x64 support. Arch/Manjaro
+and Windows OBS 33 are host-tested (maintainer-reported increment 5 QA).
+macOS and Flatpak installation are not claimed. A release is not an ABI guarantee across arbitrary system OBS, Qt or FFmpeg versions.
 Keep the [README](../README.md) focused on installation, the use case and known
 limitations, and the [contracts](CONTRACTS.md) and [scripting API](SCRIPTING.md)
 accurate. No configuration migration or compatibility alias for pre-MPLFlow
@@ -29,8 +28,8 @@ prototypes is promised.
   scripting API v1 are preserved. Inspect SPDX identifiers, fixture provenance
   and the full GPL license. Keep development artifacts and internal handoff
   files out of the public patch and installed package.
-- Commit the reviewed source and tag a new version (proposed first release:
-  `v0.1.0`). Do not move an existing published tag. Use the actual tag version
+- Commit the reviewed source and tag a new version (`v0.2.0` for Windows
+  support). Do not move an existing published tag. Use the actual tag version
   in the [AUR recipe generator](../packaging/aur/README.md), verify the remote
   checksum and inspect the resulting recipe diff. Publish the release and AUR
   metadata only after the maintainer's approval and final checks.
@@ -45,10 +44,31 @@ prototypes is promised.
   simultaneous scene-change/completion ordering are not guaranteed.
 - The script's display-name fallback may contain a configured URL; avoid
   exposing credentials through public overlays or shared configurations.
-- Localization, cross-platform installation and additional metadata formats
-  remain optional future work, not requirements for the initial Linux release.
+- Localization and additional metadata formats remain optional future work.
 
-## v35 readiness review
+## v0.2.0 publication
+
+1. Apply the release patch and review the diff. Keep internal handoff files out
+   of the public commit. Run the release checklist and push the reviewed branch.
+2. Tag that commit with `git tag -a v0.2.0 -m "MPLFlow v0.2.0 — Windows support"`
+   and push with `git push origin v0.2.0`. Never reuse a published tag.
+3. The Windows OBS workflow builds, tests, stages and verifies the plugin as
+   usual. A separate tag-only job downloads the staged artifact, verifies the
+   tag against CMake's project version, creates the versioned ZIP and SHA-256
+   file and creates a **draft** release using the matching release notes. The
+   build job stays read-only. No release is created on branch or PR runs.
+4. Review the draft, all tag CI workflows, ZIP contents and checksum, and
+   smoke-test the exact release asset in OBS. Publish manually after approval.
+   If a draft already exists, the workflow deliberately refuses to overwrite it;
+   inspect it and resolve manually before retrying. Do not delete public releases
+   or move tags to retry a build.
+5. Generate the AUR recipe from the remote tag with
+   `./packaging/aur/prepare-release.sh 0.2.0 ../obs-mplflow-aur`, verify and
+   build it on Arch, review PKGBUILD/.SRCINFO, then commit and push those two
+   files in the separate AUR repository. The checksum cannot be known before
+   the remote tag exists. No Linux feature or recipe-template change is needed.
+
+## Historical v35 readiness review
 
 Maintainer-reported v34 host QA: all eleven checks passed (existing AUR checkout,
 reported Boost warnings absent, module load, Lua snapshot, overlay, synchronized
@@ -75,7 +95,7 @@ shutdown remain clean). Screenshots of the Playlist Manager, completion-action
 dialog and overlay script configuration are now included in repository-facing
 documentation only.
 
-Pending before a public release: package build from the final remote tag, clean
-Arch chroot validation, maintainer approval and the final release publication
-steps. This review is not an exhaustive security, real-host concurrency or ABI
-audit. No public release or AUR submission has been performed by this revision.
+At the time of this historical review, final-tag package build, clean Arch
+chroot validation and publication were pending. v0.1.0 was subsequently
+published by the maintainer. This review is not an exhaustive security,
+real-host concurrency or ABI audit.

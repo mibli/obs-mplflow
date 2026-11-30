@@ -52,7 +52,11 @@ for setup, snapshot fields, notifications and native transport controls.
 
 ## Installation
 
-Build and install with CMake or the Arch Linux package recipe using [BUILDING.md](BUILDING.md). Linux is the tested host platform. The [AUR package](https://aur.archlinux.org/packages/obs-mplflow) is published. Windows VS2026 builds pass locally and in CI; an OBS 33 x64 development ZIP is produced by the Windows OBS workflow. Real Windows OBS host compatibility remains unverified. If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
+**Linux:** Install the [AUR package](https://aur.archlinux.org/packages/obs-mplflow) or build with CMake using [BUILDING.md](BUILDING.md).
+
+**Windows x64 (OBS 33):** Download the versioned Windows ZIP from [GitHub Releases](https://github.com/mibli/obs-mplflow/releases), close OBS and extract into `%ProgramData%/obs-studio/plugins` (or the portable OBS `plugins` directory). Both ZIP and CMake installation passed host QA; OBS 33.0.3 is the SDK reference. No installer is needed. Remove only the `obs-mplflow` plugin folder to uninstall with OBS closed. Older OBS ABI compatibility, macOS and Flatpak are not qualified.
+
+If upgrading from a pre-MPLFlow prototype (v30 or earlier), remove its old module and recreate its sources in a backed-up scene collection. v31 and later share the MPLFlow identity.
 
 ## Known limitations
 
@@ -63,7 +67,6 @@ Build and install with CMake or the Arch Linux package recipe using [BUILDING.md
 
 ## Roadmap
 
-- Windows OBS host verification and release readiness.
 - Optional localization.
 
 ## Development and credits
