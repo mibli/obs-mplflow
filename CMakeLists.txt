@@ -33,6 +33,8 @@ endif()
 # Source files and narrow UTF-8 literals use UTF-8 on all toolchains.
 if(MSVC)
   add_compile_options(/utf-8)
+  # The real OBS SDK can include Windows headers; keep std::min/max usable.
+  add_compile_definitions(NOMINMAX)
 endif()
 
 find_package(Threads REQUIRED)
@@ -40,6 +42,9 @@ include(CTest)
 
 if(MPLFLOW_FETCH_DEPENDENCIES)
   include(cmake/WindowsDependencies.cmake)
+  if(BUILD_OBS_PLAYER OR BUILD_OBS_PLUGIN)
+    include(cmake/WindowsObsSdk.cmake)
+  endif()
 endif()
 
 # Portable domain and application libraries
@@ -115,7 +120,9 @@ if(BUILD_METADATA_PROVIDER)
 endif()
 
 if(BUILD_OBS_PLAYER OR BUILD_OBS_PLUGIN)
-  find_package(libobs CONFIG REQUIRED)
+  if(NOT TARGET OBS::libobs)
+    find_package(libobs CONFIG REQUIRED)
+  endif()
   add_library(playlist-obs-player STATIC
     src/adapters/obs/obs_player.cpp
     src/adapters/obs/obs_output.cpp)
@@ -155,9 +162,17 @@ if(BUILD_OBS_PLUGIN)
 endif()
 
 if(BUILD_OBS_QT_EDITOR)
-  find_package(obs-frontend-api CONFIG REQUIRED)
+  if(NOT TARGET OBS::obs-frontend-api AND NOT TARGET OBS::frontend-api)
+    find_package(obs-frontend-api CONFIG REQUIRED)
+  endif()
+  # OBS 33 uses frontend-api; older installed SDKs export obs-frontend-api.
+  if(TARGET OBS::frontend-api)
+    set(_obs_frontend_target OBS::frontend-api)
+  else()
+    set(_obs_frontend_target OBS::obs-frontend-api)
+  endif()
   target_sources(obs-mplflow PRIVATE src/adapters/obs/obs_frontend.cpp)
-  target_link_libraries(obs-mplflow PRIVATE playlist-qt OBS::obs-frontend-api)
+  target_link_libraries(obs-mplflow PRIVATE playlist-qt ${_obs_frontend_target})
   target_compile_definitions(obs-mplflow PRIVATE PLAYLIST_OBS_QT_EDITOR)
 endif()
 

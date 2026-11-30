@@ -22,14 +22,17 @@ if(CMAKE_VERSION VERSION_LESS 3.28)
 endif()
 
 set(_obs_deps_url "https://github.com/obsproject/obs-deps/releases/download/2026-10-23")
+set(_obs_general_bundle windows-deps-2026-10-23-x64)
+set(_obs_general_hash 7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe)
+set(_obs_qt_bundle windows-deps-qt6-2026-10-23-x64)
+set(_obs_qt_hash 78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47)
 
 # Explicit local overrides are intentional: do not silently pick an unrelated
 # Qt installation that might have a different ABI from the target OBS.
 if(BUILD_PREVIEW OR BUILD_OBS_QT_EDITOR)
   if(NOT MPLFLOW_WINDOWS_QT_ROOT)
     mplflow_dependency_archive(_qt "${MPLFLOW_DEPENDENCY_CACHE}"
-      "${_obs_deps_url}/windows-deps-qt6-2026-10-23-x64.zip"
-      78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47
+      "${_obs_deps_url}/${_obs_qt_bundle}.zip" "${_obs_qt_hash}"
       "lib/cmake/Qt6/Qt6Config.cmake")
   else()
     set(_qt "${MPLFLOW_WINDOWS_QT_ROOT}")
@@ -48,8 +51,7 @@ if(BUILD_METADATA_PROVIDER OR BUILD_PREVIEW OR BUILD_OBS_QT_EDITOR OR
   # The general bundle also supplies dependencies for the OBS Qt and libobs SDKs.
   if(NOT MPLFLOW_FFMPEG_ROOT)
     mplflow_dependency_archive(_ffmpeg "${MPLFLOW_DEPENDENCY_CACHE}"
-      "${_obs_deps_url}/windows-deps-2026-10-23-x64.zip"
-      7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe
+      "${_obs_deps_url}/${_obs_general_bundle}.zip" "${_obs_general_hash}"
       "include/libavformat/avformat.h")
   else()
     set(_ffmpeg "${MPLFLOW_FFMPEG_ROOT}")

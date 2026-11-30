@@ -200,7 +200,7 @@ This is a build reference, not a new minimum OBS version for Linux.
 | Qt 6 | [obs-deps 2026-10-23](https://github.com/obsproject/obs-deps/releases/tag/2026-10-23), x64 Qt archive | Widgets (Qt Test not included) |
 | FFmpeg and supporting libraries | Same obs-deps release, x64 general archive | Metadata adapter; compatible Qt/OBS SDK dependencies |
 | Boost headers | [Boost 1.89.0](https://archives.boost.io/release/1.89.0/source/) | Existing compiled-header JSON implementation |
-| libobs / frontend API | Locally supplied SDK only for now | Real module build in the next increment |
+| libobs / frontend API | [OBS 33.0.3](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) pinned source commit | Real module build in `windows-obs` |
 
 URLs and SHA-256 pins live in `cmake/WindowsDependencies.cmake`. The helper
 in `cmake/DependencyArchive.cmake` verifies archive bytes (including cached
@@ -253,9 +253,44 @@ $env:QT_PLUGIN_PATH = "$qt/plugins"
 ```
 
 The preview remains a silent simulated player. It is not the Windows OBS
-plugin. Automatic preparation of libobs and the frontend API, actual DLL
-linking, Windows installation layout and VM playback verification remain
-separate development steps.
+plugin. The full plugin has its own preset below.
+
+## Windows OBS module (development only)
+
+OBS 33's official Windows toolchain is Visual Studio 2026 with Windows SDK
+10.0.26100.0. Install the Desktop development with C++ workload (including
+x86 and x64 tools), Git, and CMake 4.2+ for the Visual Studio 18 generator.
+The existing VS2022 core and dependency presets remain unchanged.
+
+```powershell
+cmake --preset windows-obs
+cmake --build --preset windows-obs --parallel 2
+ctest --preset windows-obs -V
+```
+
+The first configure fetches the pinned OBS 33.0.3 Git commit and prepares a
+Release SDK in `build/windows-obs/obs-sdk`. It runs OBS's own CMake in a
+separate build directory with frontend UI, core modules, scripting and browser
+disabled, builds `obs-frontend-api` (which builds libobs), and installs its
+Development component. OBS may also configure x86 helper targets and acquire
+its pinned x86 dependencies. No full OBS executable is built. The existing
+verified x64 archives seed upstream's cache when available; the SDK build
+uses upstream's own dependency bootstrap. Git fetch and the nested build may
+need considerable disk space. Subsequent configurations reuse the build tree.
+
+`MPLFLOW_WINDOWS_OBS_ROOT` optionally selects an existing compatible installed
+SDK instead of fetching and building OBS. Qt and FFmpeg must still match the
+intended OBS runtime. `MPLFLOW_OBS_SDK_JOBS` controls nested build parallelism
+(default 2). The preset is Release-only to match the supplied binaries. For
+non-preset builds, use a separate build directory and compatible generator.
+
+The expected output is `build/windows-obs/Release/obs-mplflow.dll`. The new
+Windows OBS workflow uses the same commands and uploads this raw development
+module after successful tests. It is not a distributable installer or complete
+plugin package. It does not contain any OBS or Qt runtime DLLs. Windows install
+layout, ZIP packaging and real OBS VM QA remain subsequent steps. A successful
+compile and deterministic test suite do not establish host compatibility.
+
 
 ## Remote playback smoke test
 

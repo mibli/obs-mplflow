@@ -46,6 +46,19 @@
         "BUILD_JSON_CODEC": "ON",
         "OBS_ACCEPT_UNVERIFIED_ENDS": "ON"
       }
+    },
+    {
+      "name": "windows-obs",
+      "inherits": "windows-dependencies",
+      "displayName": "Windows x64 OBS 33 plugin (MSVC 2026)",
+      "generator": "Visual Studio 18 2026",
+      "binaryDir": "${sourceDir}/build/windows-obs",
+      "cacheVariables": {
+        "BUILD_PREVIEW": "OFF",
+        "BUILD_OBS_PLUGIN": "ON",
+        "BUILD_OBS_QT_EDITOR": "ON",
+        "CMAKE_CONFIGURATION_TYPES": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -61,6 +74,11 @@
     {
       "name": "windows-dependencies",
       "configurePreset": "windows-dependencies",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-obs",
+      "configurePreset": "windows-obs",
       "configuration": "Release"
     }
   ],
@@ -79,6 +97,12 @@
     {
       "name": "windows-dependencies",
       "configurePreset": "windows-dependencies",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-obs",
+      "configurePreset": "windows-obs",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
     }

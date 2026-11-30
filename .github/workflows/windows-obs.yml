@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 [mibli@github]
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Windows OBS plugin contracts
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-obs:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Cache dependency archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/windows-obs/deps/*/*.zip
+            build/windows-obs/deps/*/*.tar.bz2
+          key: windows-obs33-x64-${{ hashFiles('cmake/WindowsDependencies.cmake', 'cmake/WindowsObsSdk.cmake') }}
+      - name: Configure and prepare OBS SDK
+        run: cmake --preset windows-obs
+      - name: Build
+        run: cmake --build --preset windows-obs --parallel 2
+      - name: Test
+        run: ctest --preset windows-obs --verbose --timeout 120 --no-tests=error
+      - name: Verify module output
+        shell: pwsh
+        run: |
+          if (!(Test-Path build/windows-obs/Release/obs-mplflow.dll)) {
+            throw 'MPLFlow module was not built'
+          }
+      - name: Upload raw development module
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-mplflow-windows-x64-development
+          path: build/windows-obs/Release/obs-mplflow.dll
+          if-no-files-found: error

@@ -116,3 +116,37 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.21)
 endif()
 
 message(STATUS "Dependency acquisition and SDK selection contracts passed")
+
+# 6. An installed OBS SDK override bypasses source acquisition and must keep
+# libobs and frontend API in the same explicitly selected SDK prefix.
+set(obs_fixture "${TEST_ROOT}/obs-fixture")
+set(obs_sdk "${TEST_ROOT}/obs sdk")
+file(MAKE_DIRECTORY "${obs_fixture}" "${obs_sdk}/lib/cmake/libobs"
+  "${obs_sdk}/lib/cmake/obs-frontend-api")
+file(WRITE "${obs_sdk}/lib/cmake/libobs/libobsConfig.cmake"
+  "if(NOT TARGET OBS::libobs)\n  add_library(OBS::libobs INTERFACE IMPORTED)\nendif()\n")
+file(WRITE "${obs_sdk}/lib/cmake/obs-frontend-api/obs-frontend-apiConfig.cmake"
+  "add_library(OBS::frontend-api INTERFACE IMPORTED)\n")
+file(WRITE "${obs_fixture}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.20)
+project(obs_sdk_fixture LANGUAGES NONE)
+include("${PROJECT_ROOT}/cmake/WindowsObsSdk.cmake")
+if(NOT TARGET OBS::libobs OR (BUILD_OBS_QT_EDITOR AND NOT TARGET OBS::frontend-api))
+  message(FATAL_ERROR "Explicit SDK targets not available")
+endif()
+]=])
+function(probe_obs_sdk succeeds frontend)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -S "${obs_fixture}"
+    -B "${obs_fixture}/build" "-DPROJECT_ROOT=${PROJECT_ROOT}"
+    "-DMPLFLOW_WINDOWS_OBS_ROOT=${obs_sdk}" "-DBUILD_OBS_QT_EDITOR=${frontend}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  if(succeeds AND NOT status EQUAL 0)
+    message(FATAL_ERROR "Local OBS SDK probe failed: ${output}\n${error}")
+  elseif(NOT succeeds AND status EQUAL 0)
+    message(FATAL_ERROR "Incomplete local OBS SDK unexpectedly accepted")
+  endif()
+endfunction()
+probe_obs_sdk(TRUE ON)
+file(REMOVE "${obs_sdk}/lib/cmake/obs-frontend-api/obs-frontend-apiConfig.cmake")
+probe_obs_sdk(FALSE ON)
+probe_obs_sdk(TRUE OFF)
